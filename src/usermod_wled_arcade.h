@@ -110,18 +110,20 @@ private:
 
   // =========================================================================
   // 8x32 Matrix Arcade Engine: Mode Selection
-  // (0: WLED Lighting | 1: Snake | 2: Tetris | 3: Pong | 4: Breakout)
+  // (0: WLED | 1: Snake | 2: Tetris | 3: Pong | 4: Breakout | 5: Frogger | 6: Starfighter)
   // =========================================================================
   static const uint8_t MATRIX_W = 32;
   static const uint8_t MATRIX_H = 8;
   static const uint16_t MAX_SNAKE_LEN = 256;
 
   enum ActiveMode : uint8_t {
-    MODE_WLED     = 0,
-    MODE_SNAKE    = 1,
-    MODE_TETRIS   = 2,
-    MODE_PONG     = 3,
-    MODE_BREAKOUT = 4
+    MODE_WLED        = 0,
+    MODE_SNAKE       = 1,
+    MODE_TETRIS      = 2,
+    MODE_PONG        = 3,
+    MODE_BREAKOUT    = 4,
+    MODE_FROGGER     = 5,
+    MODE_STARFIGHTER = 6
   };
 
   ActiveMode activeMode = MODE_WLED;
@@ -239,6 +241,77 @@ private:
   float breakoutBallVY = 0.30f;
   uint32_t lastBreakoutStepMs = 0;
   uint32_t lastBreakoutPaddleMs = 0;
+
+  // --- 5. Frogger State (32x8 Horizontal Crossing: Start y=7 -> Highway -> Median -> River -> 4 Lily Pads y=0) ---
+  static const uint8_t FROGGER_HOME_COUNT = 4;
+  int8_t frogX = 15;
+  int8_t frogY = 7;
+  int8_t froggerMinY = 7;
+  uint8_t froggerLives = 3;
+  uint8_t froggerLevel = 1;
+  uint16_t froggerScore = 0;
+  uint16_t froggerHighScore = 0;
+  bool froggerPaused = false;
+  bool froggerGameOver = false;
+  bool froggerHomes[FROGGER_HOME_COUNT] = {false, false, false, false};
+  uint32_t froggerLanes[MATRIX_H] = {0};
+  uint32_t froggerLaneLastMs[MATRIX_H] = {0};
+  uint32_t froggerSplashUntilMs = 0;
+  uint32_t lastFroggerMoveMs = 0;
+
+  // --- 6. Starfighter State (Original 32x8 Horizontal Neon Space Shooter) ---
+  static const uint8_t MAX_SF_BULLETS = 10;
+  static const uint8_t MAX_SF_ENEMIES = 12;
+  static const uint8_t MAX_SF_SPARKS  = 8;
+  static const uint8_t MAX_SF_STARS   = 6;
+
+  struct SfBullet {
+    bool active;
+    float x;
+    int8_t y;
+  };
+  struct SfEnemy {
+    bool active;
+    float x;
+    float y;
+    float vx;
+    float vy;
+    uint8_t hp;
+    uint8_t type; // 0: Scout (Red, 1HP), 1: Weaver (Purple, 1HP), 2: Cruiser (Orange, 2HP)
+    uint8_t hitFlash;
+  };
+  struct SfSpark {
+    bool active;
+    int8_t x;
+    int8_t y;
+    uint8_t ttl;
+  };
+  struct SfStar {
+    float x;
+    int8_t y;
+    float speed;
+  };
+
+  int8_t sfShipX = 2;
+  int8_t sfShipY = 3;
+  uint8_t sfLives = 3;
+  uint8_t sfBombs = 1;
+  uint8_t sfWave = 1;
+  uint16_t sfKills = 0;
+  uint16_t sfScore = 0;
+  uint16_t sfHighScore = 0;
+  bool sfPaused = false;
+  bool sfGameOver = false;
+  uint32_t sfInvulnUntilMs = 0;
+  uint32_t sfBombFlashUntilMs = 0;
+  uint32_t lastSfStepMs = 0;
+  uint32_t lastSfMoveMs = 0;
+  uint32_t lastSfFireMs = 0;
+  uint32_t lastSfSpawnMs = 0;
+  SfBullet sfBullets[MAX_SF_BULLETS];
+  SfEnemy  sfEnemies[MAX_SF_ENEMIES];
+  SfSpark  sfSparks[MAX_SF_SPARKS];
+  SfStar   sfStars[MAX_SF_STARS];
 
   // =========================================================================
   // 8x32 Pixel Addressing Helpers
@@ -1041,6 +1114,503 @@ private:
     }
   }
 
+  // =========================================================================
+  // 5. Frogger Game Logic (32x8 Horizontal Highway + River + 4 Lily Pads)
+  // =========================================================================
+  static int8_t froggerHomeIndexAt(int8_t x) {
+    // 4 Home Lily Pads (each 2px wide): [3..4], [11..12], [19..20], [27..28]
+    static const int8_t HOME_X[FROGGER_HOME_COUNT] = {3, 11, 19, 27};
+    for (uint8_t i = 0; i < FROGGER_HOME_COUNT; i++) {
+      if (x >= HOME_X[i] && x <= HOME_X[i] + 1) return (int8_t)i;
+    }
+    return -1;
+  }
+
+  static int8_t froggerLaneDir(uint8_t row) {
+    switch (row) {
+      case 1: return  1; // River 3: fast logs ->
+      case 2: return -1; // River 2: medium logs <-
+      case 3: return  1; // River 1: long logs ->
+      case 5: return -1; // Highway 2: fast cars <-
+      case 6: return  1; // Highway 1: trucks/cars ->
+      default: return 0;
+    }
+  }
+
+  uint16_t froggerLaneIntervalMs(uint8_t row) const {
+    uint16_t base = 360;
+    switch (row) {
+      case 1: base = 240; break;
+      case 2: base = 300; break;
+      case 3: base = 370; break;
+      case 5: base = 210; break;
+      case 6: base = 310; break;
+      default: return 1000;
+    }
+    uint16_t speedup = (uint16_t)min((int)130, (int)((froggerLevel - 1) * 28));
+    return (base > speedup + 95) ? (uint16_t)(base - speedup) : (uint16_t)95;
+  }
+
+  void initFroggerLanes() {
+    uint32_t now = millis();
+    for (uint8_t r = 0; r < MATRIX_H; r++) {
+      froggerLanes[r] = 0;
+      froggerLaneLastMs[r] = now;
+    }
+    // River logs (1 = log, 0 = water): generous spacing, 32-bit wrap
+    // Row 1: 4 logs of length 3
+    froggerLanes[1] = 0x00000007u | (0x00000007u << 8) | (0x00000007u << 16) | (0x00000007u << 24);
+    // Row 2: 3 logs of length 4
+    froggerLanes[2] = (0x0000000Fu << 2) | (0x0000000Fu << 13) | (0x0000000Fu << 24);
+    // Row 3: 3 long logs of length 5
+    froggerLanes[3] = (0x0000001Fu << 0) | (0x0000001Fu << 11) | (0x0000001Fu << 22);
+    // Highway cars (1 = vehicle, 0 = open asphalt)
+    // Row 5: 4 fast 2px sports cars
+    froggerLanes[5] = (0x00000003u << 3) | (0x00000003u << 11) | (0x00000003u << 19) | (0x00000003u << 27);
+    // Row 6: 3 trucks (3px)
+    froggerLanes[6] = (0x00000007u << 1) | (0x00000007u << 12) | (0x00000007u << 23);
+  }
+
+  void respawnFrog() {
+    frogX = 15;
+    frogY = 7;
+    froggerMinY = 7;
+  }
+
+  void resetFroggerGame() {
+    froggerLives = 3;
+    froggerLevel = 1;
+    froggerScore = 0;
+    froggerPaused = false;
+    froggerGameOver = false;
+    froggerSplashUntilMs = 0;
+    for (uint8_t i = 0; i < FROGGER_HOME_COUNT; i++) froggerHomes[i] = false;
+    initFroggerLanes();
+    respawnFrog();
+    lastFroggerMoveMs = millis();
+  }
+
+  void froggerLoseLife() {
+    if (froggerLives > 1) {
+      froggerLives--;
+      froggerSplashUntilMs = millis() + 600;
+      respawnFrog();
+    } else {
+      froggerLives = 0;
+      froggerGameOver = true;
+      gameOverAnimMs = millis();
+    }
+  }
+
+  void checkFroggerState() {
+    if (froggerGameOver) return;
+    if (frogX < 0 || frogX >= MATRIX_W) {
+      froggerLoseLife();
+      return;
+    }
+    if (frogY == 5 || frogY == 6) {
+      // Highway: collision with vehicle
+      if (froggerLanes[frogY] & (1u << (uint8_t)frogX)) {
+        froggerLoseLife();
+      }
+    } else if (frogY >= 1 && frogY <= 3) {
+      // River: must stand on a log
+      if ((froggerLanes[frogY] & (1u << (uint8_t)frogX)) == 0) {
+        froggerLoseLife();
+      }
+    } else if (frogY == 0) {
+      // Goal Bank: must land in an unoccupied lily pad bay
+      int8_t idx = froggerHomeIndexAt(frogX);
+      if (idx < 0 || froggerHomes[idx]) {
+        froggerLoseLife();
+      } else {
+        froggerHomes[idx] = true;
+        froggerScore += 50;
+        bool allFull = true;
+        for (uint8_t i = 0; i < FROGGER_HOME_COUNT; i++) {
+          if (!froggerHomes[i]) { allFull = false; break; }
+        }
+        if (allFull) {
+          froggerScore += 150;
+          froggerLevel++;
+          for (uint8_t i = 0; i < FROGGER_HOME_COUNT; i++) froggerHomes[i] = false;
+        }
+        if (froggerScore > froggerHighScore) froggerHighScore = froggerScore;
+        respawnFrog();
+      }
+    }
+  }
+
+  void moveFrog(int8_t dx, int8_t dy) {
+    if (activeMode != MODE_FROGGER || froggerPaused || froggerGameOver) return;
+    if (millis() < froggerSplashUntilMs) return;
+
+    int8_t nx = constrain((int)(frogX + dx), 0, MATRIX_W - 1);
+    int8_t ny = constrain((int)(frogY + dy), 0, MATRIX_H - 1);
+    if (nx == frogX && ny == frogY) return;
+
+    frogX = nx;
+    frogY = ny;
+    if (frogY < froggerMinY) {
+      froggerMinY = frogY;
+      froggerScore += 10;
+      if (froggerScore > froggerHighScore) froggerHighScore = froggerScore;
+    }
+    checkFroggerState();
+  }
+
+  void stepFroggerGame() {
+    if (activeMode != MODE_FROGGER || froggerPaused || froggerGameOver) return;
+
+    uint32_t now = millis();
+    for (uint8_t r = 1; r <= 6; r++) {
+      int8_t dir = froggerLaneDir(r);
+      if (dir == 0) continue;
+      if (now - froggerLaneLastMs[r] >= froggerLaneIntervalMs(r)) {
+        froggerLaneLastMs[r] = now;
+        if (dir > 0) {
+          froggerLanes[r] = (froggerLanes[r] << 1) | (froggerLanes[r] >> 31);
+        } else {
+          froggerLanes[r] = (froggerLanes[r] >> 1) | ((froggerLanes[r] & 1u) << 31);
+        }
+        // Carry the frog when riding a river log
+        if (frogY == (int8_t)r && r >= 1 && r <= 3) {
+          frogX += dir;
+        }
+      }
+    }
+    if (now >= froggerSplashUntilMs) {
+      checkFroggerState();
+    }
+  }
+
+  void renderFroggerOverlay() {
+    if (froggerGameOver && (millis() - gameOverAnimMs >= 1000)) {
+      renderScrollingGameOver(froggerScore);
+      return;
+    }
+    clearMatrix();
+
+    // Row 7: Safe Start Grass Bank & Row 4: Safe Middle Median
+    for (uint8_t x = 0; x < MATRIX_W; x++) {
+      setMatrixPixel(x, 7, RGBW32(0, 26, 8, 0));
+      setMatrixPixel(x, 4, RGBW32(20, 12, 32, 0));
+    }
+
+    // Row 0: Goal Bank (deep hedge/water + 4 Lily Pads)
+    for (uint8_t x = 0; x < MATRIX_W; x++) {
+      int8_t hIdx = froggerHomeIndexAt((int8_t)x);
+      if (hIdx >= 0) {
+        uint32_t padCol = froggerHomes[hIdx] ? RGBW32(100, 255, 60, 0) : RGBW32(0, 75, 55, 0);
+        setMatrixPixel(x, 0, padCol);
+      } else {
+        setMatrixPixel(x, 0, RGBW32(0, 10, 35, 0));
+      }
+    }
+
+    // Rows 1..3: River Water + Floating Amber/Brown Logs
+    for (uint8_t r = 1; r <= 3; r++) {
+      for (uint8_t x = 0; x < MATRIX_W; x++) {
+        if (froggerLanes[r] & (1u << x)) {
+          setMatrixPixel(x, r, RGBW32(180, 95, 20, 0));
+        } else {
+          setMatrixPixel(x, r, RGBW32(0, 18, 65, 0));
+        }
+      }
+    }
+
+    // Rows 5..6: Highway Vehicles
+    for (uint8_t x = 0; x < MATRIX_W; x++) {
+      if (froggerLanes[5] & (1u << x)) setMatrixPixel(x, 5, RGBW32(255, 190, 0, 0));
+      if (froggerLanes[6] & (1u << x)) setMatrixPixel(x, 6, RGBW32(240, 25, 45, 0));
+    }
+
+    // Frog Pixel (bright neon lime, blinks red during splash/death recovery)
+    if (!froggerGameOver && frogX >= 0 && frogX < MATRIX_W && frogY >= 0 && frogY < MATRIX_H) {
+      uint32_t frogCol = RGBW32(60, 255, 70, 0);
+      if (froggerPaused) {
+        frogCol = RGBW32(255, 190, 0, 0);
+      } else if (millis() < froggerSplashUntilMs) {
+        frogCol = ((millis() / 100) % 2 == 0) ? RGBW32(255, 30, 30, 0) : RGBW32(255, 255, 255, 0);
+      }
+      setMatrixPixel((uint8_t)frogX, (uint8_t)frogY, frogCol);
+    }
+  }
+
+  // =========================================================================
+  // 6. Starfighter Game Logic (Original 32x8 Horizontal Neon Space Shooter)
+  // =========================================================================
+  void spawnSfSpark(int8_t x, int8_t y) {
+    for (uint8_t i = 0; i < MAX_SF_SPARKS; i++) {
+      if (!sfSparks[i].active) {
+        sfSparks[i].active = true;
+        sfSparks[i].x = constrain((int)x, 0, MATRIX_W - 1);
+        sfSparks[i].y = constrain((int)y, 0, MATRIX_H - 1);
+        sfSparks[i].ttl = 4;
+        return;
+      }
+    }
+  }
+
+  void resetStarfighterGame() {
+    sfShipX = 2;
+    sfShipY = 3;
+    sfLives = 3;
+    sfBombs = 1;
+    sfWave = 1;
+    sfKills = 0;
+    sfScore = 0;
+    sfPaused = false;
+    sfGameOver = false;
+    sfInvulnUntilMs = 0;
+    sfBombFlashUntilMs = 0;
+    for (uint8_t i = 0; i < MAX_SF_BULLETS; i++) sfBullets[i].active = false;
+    for (uint8_t i = 0; i < MAX_SF_ENEMIES; i++) sfEnemies[i].active = false;
+    for (uint8_t i = 0; i < MAX_SF_SPARKS;  i++) sfSparks[i].active = false;
+    for (uint8_t i = 0; i < MAX_SF_STARS; i++) {
+      sfStars[i].x = (float)random(0, MATRIX_W);
+      sfStars[i].y = (int8_t)random(0, MATRIX_H);
+      sfStars[i].speed = 0.15f + (i % 3) * 0.12f;
+    }
+    uint32_t now = millis();
+    lastSfStepMs = now;
+    lastSfMoveMs = now;
+    lastSfFireMs = 0;
+    lastSfSpawnMs = now;
+  }
+
+  bool fireStarfighterLaser() {
+    if (activeMode != MODE_STARFIGHTER || sfPaused || sfGameOver) return false;
+    uint32_t now = millis();
+    if (lastSfFireMs != 0 && (now - lastSfFireMs < 150)) return false;
+    for (uint8_t i = 0; i < MAX_SF_BULLETS; i++) {
+      if (!sfBullets[i].active) {
+        sfBullets[i].active = true;
+        sfBullets[i].x = (float)(sfShipX + 1);
+        sfBullets[i].y = sfShipY;
+        lastSfFireMs = now;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool triggerStarfighterBomb() {
+    if (activeMode != MODE_STARFIGHTER || sfPaused || sfGameOver || sfBombs == 0) return false;
+    sfBombs--;
+    sfBombFlashUntilMs = millis() + 360;
+    for (uint8_t i = 0; i < MAX_SF_ENEMIES; i++) {
+      if (sfEnemies[i].active) {
+        spawnSfSpark((int8_t)(sfEnemies[i].x + 0.5f), (int8_t)(sfEnemies[i].y + 0.5f));
+        sfEnemies[i].active = false;
+        sfScore += 10;
+        sfKills++;
+      }
+    }
+    sfWave = (uint8_t)(1 + (sfKills / 10));
+    if (sfScore > sfHighScore) sfHighScore = sfScore;
+    return true;
+  }
+
+  void spawnStarfighterEnemy() {
+    for (uint8_t i = 0; i < MAX_SF_ENEMIES; i++) {
+      if (!sfEnemies[i].active) {
+        uint8_t roll = (uint8_t)random(0, 100);
+        uint8_t etype = 0;
+        if (sfWave >= 2 && roll >= 72) etype = 2;      // Armored Cruiser (2 HP)
+        else if (roll >= 42) etype = 1;                // Sine/Diagonal Weaver (1 HP)
+
+        float waveBoost = min(0.35f, (sfWave - 1) * 0.05f);
+        sfEnemies[i].active = true;
+        sfEnemies[i].type = etype;
+        sfEnemies[i].x = (float)(MATRIX_W - 1);
+        sfEnemies[i].y = (float)random(0, MATRIX_H);
+        sfEnemies[i].hitFlash = 0;
+        if (etype == 0) {
+          sfEnemies[i].vx = -(0.42f + waveBoost);
+          sfEnemies[i].vy = 0.0f;
+          sfEnemies[i].hp = 1;
+        } else if (etype == 1) {
+          sfEnemies[i].vx = -(0.34f + waveBoost * 0.8f);
+          sfEnemies[i].vy = (random(0, 2) == 0) ? 0.28f : -0.28f;
+          sfEnemies[i].hp = 1;
+        } else {
+          sfEnemies[i].vx = -(0.24f + waveBoost * 0.6f);
+          sfEnemies[i].vy = 0.0f;
+          sfEnemies[i].hp = 2;
+        }
+        return;
+      }
+    }
+  }
+
+  void stepStarfighterGame() {
+    if (activeMode != MODE_STARFIGHTER || sfPaused || sfGameOver) return;
+    uint32_t now = millis();
+
+    // 1. Scroll parallax stars
+    for (uint8_t i = 0; i < MAX_SF_STARS; i++) {
+      sfStars[i].x -= sfStars[i].speed;
+      if (sfStars[i].x < 0.0f) {
+        sfStars[i].x = (float)(MATRIX_W - 1);
+        sfStars[i].y = (int8_t)random(0, MATRIX_H);
+      }
+    }
+
+    // 2. Decay explosion sparks
+    for (uint8_t i = 0; i < MAX_SF_SPARKS; i++) {
+      if (sfSparks[i].active) {
+        if (sfSparks[i].ttl > 1) sfSparks[i].ttl--;
+        else sfSparks[i].active = false;
+      }
+    }
+
+    // 3. Advance lasers & check laser -> enemy collisions
+    for (uint8_t b = 0; b < MAX_SF_BULLETS; b++) {
+      if (!sfBullets[b].active) continue;
+      float prevX = sfBullets[b].x;
+      sfBullets[b].x += 1.25f;
+      if (sfBullets[b].x >= (float)MATRIX_W) {
+        sfBullets[b].active = false;
+        continue;
+      }
+      for (uint8_t e = 0; e < MAX_SF_ENEMIES; e++) {
+        if (!sfEnemies[e].active) continue;
+        int8_t ey = constrain((int)(sfEnemies[e].y + 0.5f), 0, MATRIX_H - 1);
+        if (ey == sfBullets[b].y && sfEnemies[e].x >= (prevX - 0.6f) && sfEnemies[e].x <= (sfBullets[b].x + 0.6f)) {
+          sfBullets[b].active = false;
+          if (sfEnemies[e].hp > 1) {
+            sfEnemies[e].hp--;
+            sfEnemies[e].hitFlash = 3;
+          } else {
+            spawnSfSpark((int8_t)(sfEnemies[e].x + 0.5f), ey);
+            uint16_t pts = (sfEnemies[e].type == 2) ? 25 : ((sfEnemies[e].type == 1) ? 15 : 10);
+            sfEnemies[e].active = false;
+            sfScore += pts;
+            sfKills++;
+            if (sfKills % 15 == 0 && sfBombs < 3) sfBombs++;
+            sfWave = (uint8_t)(1 + (sfKills / 10));
+            if (sfScore > sfHighScore) sfHighScore = sfScore;
+          }
+          break;
+        }
+      }
+    }
+
+    // 4. Advance enemies & check ship collision
+    for (uint8_t e = 0; e < MAX_SF_ENEMIES; e++) {
+      if (!sfEnemies[e].active) continue;
+      if (sfEnemies[e].hitFlash > 0) sfEnemies[e].hitFlash--;
+      sfEnemies[e].x += sfEnemies[e].vx;
+      sfEnemies[e].y += sfEnemies[e].vy;
+      if (sfEnemies[e].y <= 0.0f) {
+        sfEnemies[e].y = 0.0f;
+        sfEnemies[e].vy = fabs(sfEnemies[e].vy);
+      } else if (sfEnemies[e].y >= (float)(MATRIX_H - 1)) {
+        sfEnemies[e].y = (float)(MATRIX_H - 1);
+        sfEnemies[e].vy = -fabs(sfEnemies[e].vy);
+      }
+
+      if (sfEnemies[e].x < 0.0f) {
+        sfEnemies[e].active = false;
+        continue;
+      }
+
+      int8_t ex = (int8_t)(sfEnemies[e].x + 0.5f);
+      int8_t ey = constrain((int)(sfEnemies[e].y + 0.5f), 0, MATRIX_H - 1);
+      bool hitShip = (ey == sfShipY && (ex == sfShipX || ex == (sfShipX - 1)));
+      if (hitShip) {
+        spawnSfSpark(ex, ey);
+        sfEnemies[e].active = false;
+        if (now >= sfInvulnUntilMs) {
+          if (sfLives > 1) {
+            sfLives--;
+            sfInvulnUntilMs = now + 1400;
+          } else {
+            sfLives = 0;
+            sfGameOver = true;
+            gameOverAnimMs = now;
+            return;
+          }
+        }
+      }
+    }
+
+    // 5. Spawn new enemies based on wave cadence
+    uint16_t spawnInterval = (uint16_t)max(340, 1050 - (int)((sfWave - 1) * 95));
+    if (now - lastSfSpawnMs >= spawnInterval) {
+      lastSfSpawnMs = now;
+      spawnStarfighterEnemy();
+    }
+  }
+
+  void renderStarfighterOverlay() {
+    if (sfGameOver && (millis() - gameOverAnimMs >= 1000)) {
+      renderScrollingGameOver(sfScore);
+      return;
+    }
+    clearMatrix();
+    uint32_t now = millis();
+
+    // Parallax Starfield
+    for (uint8_t i = 0; i < MAX_SF_STARS; i++) {
+      uint8_t sx = constrain((int)(sfStars[i].x + 0.5f), 0, MATRIX_W - 1);
+      setMatrixPixel(sx, (uint8_t)sfStars[i].y, RGBW32(18, 22, 34, 0));
+    }
+
+    // Overdrive EMP Shockwave flash
+    if (now < sfBombFlashUntilMs) {
+      uint32_t elapsed = 360 - (sfBombFlashUntilMs - now);
+      uint8_t waveX = (uint8_t)min((int)(MATRIX_W - 1), (int)((elapsed * MATRIX_W) / 360));
+      for (uint8_t y = 0; y < MATRIX_H; y++) {
+        setMatrixPixel(waveX, y, RGBW32(140, 255, 255, 0));
+        if (waveX > 0) setMatrixPixel((uint8_t)(waveX - 1), y, RGBW32(0, 120, 220, 0));
+      }
+    }
+
+    // Enemies
+    for (uint8_t i = 0; i < MAX_SF_ENEMIES; i++) {
+      if (!sfEnemies[i].active) continue;
+      uint8_t ex = constrain((int)(sfEnemies[i].x + 0.5f), 0, MATRIX_W - 1);
+      uint8_t ey = constrain((int)(sfEnemies[i].y + 0.5f), 0, MATRIX_H - 1);
+      uint32_t ecol;
+      if (sfEnemies[i].hitFlash > 0) {
+        ecol = RGBW32(255, 255, 255, 0);
+      } else if (sfEnemies[i].type == 2) {
+        ecol = RGBW32(255, 115, 0, 0);   // Armored Cruiser (Orange)
+      } else if (sfEnemies[i].type == 1) {
+        ecol = RGBW32(210, 30, 255, 0);  // Weaver (Electric Purple)
+      } else {
+        ecol = RGBW32(255, 20, 50, 0);   // Scout (Crimson)
+      }
+      setMatrixPixel(ex, ey, ecol);
+    }
+
+    // Lasers
+    for (uint8_t i = 0; i < MAX_SF_BULLETS; i++) {
+      if (!sfBullets[i].active) continue;
+      uint8_t bx = constrain((int)(sfBullets[i].x + 0.5f), 0, MATRIX_W - 1);
+      setMatrixPixel(bx, (uint8_t)sfBullets[i].y, RGBW32(255, 245, 70, 0));
+    }
+
+    // Explosion Sparks
+    for (uint8_t i = 0; i < MAX_SF_SPARKS; i++) {
+      if (!sfSparks[i].active) continue;
+      uint32_t scol = (sfSparks[i].ttl >= 3) ? RGBW32(255, 220, 80, 0) : RGBW32(255, 65, 10, 0);
+      setMatrixPixel((uint8_t)sfSparks[i].x, (uint8_t)sfSparks[i].y, scol);
+    }
+
+    // Player Starfighter (2-pixel craft: thruster tail + bright cyan/white nose)
+    bool showShip = !sfGameOver && (now >= sfInvulnUntilMs || ((now / 90) % 2 == 0));
+    if (showShip) {
+      uint32_t noseCol = sfPaused ? RGBW32(255, 180, 0, 0) : RGBW32(210, 255, 255, 0);
+      uint8_t thrust = beatsin8_t(210, 90, 255);
+      uint32_t tailCol = RGBW32(0, thrust, 255, 0);
+      setMatrixPixel((uint8_t)sfShipX, (uint8_t)sfShipY, noseCol);
+      if (sfShipX > 0) setMatrixPixel((uint8_t)(sfShipX - 1), (uint8_t)sfShipY, tailCol);
+    }
+  }
+
   // --- BLE Callbacks ---
   class ClientCallbacks : public NimBLEClientCallbacks {
     void onConnect(NimBLEClient* client) override {
@@ -1457,6 +2027,100 @@ private:
     }
   }
 
+  void processFroggerInput(const XboxBleReport& rep, uint8_t pressedLo, uint8_t pressedHi) {
+    if (pressedLo & 0x01 || pressedHi & 0x08) {
+      if (froggerGameOver) resetFroggerGame();
+      else froggerPaused = !froggerPaused;
+    }
+    if (pressedLo & 0x02) {
+      activeMode = MODE_WLED;
+      strip.trigger();
+      return;
+    }
+    if (pressedLo & 0x10) {
+      resetFroggerGame();
+      return;
+    }
+
+    uint32_t now = millis();
+    bool dpadFresh = (rep.dpad != prevReport.dpad && rep.dpad != 0);
+    if (dpadFresh || (now - lastFroggerMoveMs >= 165)) {
+      int8_t dx = 0, dy = 0;
+      if (rep.dpad == 1) dy = -1;
+      else if (rep.dpad == 5) dy = 1;
+      else if (rep.dpad == 7) dx = -1;
+      else if (rep.dpad == 3) dx = 1;
+      else {
+        int32_t ldx = (int32_t)rep.lx - 32768;
+        int32_t ldy = (int32_t)rep.ly - 32768;
+        if (abs(ldx) > deadzone || abs(ldy) > deadzone) {
+          if (abs(ldx) > abs(ldy)) dx = (ldx > 0) ? 1 : -1;
+          else dy = (ldy > 0) ? 1 : -1;
+        }
+      }
+      if (dx != 0 || dy != 0) {
+        lastFroggerMoveMs = now;
+        moveFrog(dx, dy);
+      }
+    }
+  }
+
+  void processStarfighterInput(const XboxBleReport& rep, uint8_t pressedLo, uint8_t pressedHi) {
+    if (pressedHi & 0x08) {
+      if (sfGameOver) resetStarfighterGame();
+      else sfPaused = !sfPaused;
+    }
+    if (sfGameOver && (pressedLo & 0x01)) {
+      resetStarfighterGame();
+      return;
+    }
+    if (pressedLo & 0x02) {
+      activeMode = MODE_WLED;
+      strip.trigger();
+      return;
+    }
+    if (pressedLo & 0x10) {
+      resetStarfighterGame();
+      return;
+    }
+    if (pressedLo & 0x08) { // X Button: Overdrive EMP Bomb
+      triggerStarfighterBomb();
+    }
+
+    // Fire plasma laser when holding A or RT trigger
+    if ((rep.buttonsLo & 0x01) || rep.rt > 100) {
+      fireStarfighterLaser();
+    }
+
+    // 8-way ship flight in left combat zone (x = 1..8, y = 0..7)
+    uint32_t now = millis();
+    if (now - lastSfMoveMs >= 65) {
+      int8_t dx = 0, dy = 0;
+      switch (rep.dpad) {
+        case 1: dy = -1; break;
+        case 2: dx = 1; dy = -1; break;
+        case 3: dx = 1; break;
+        case 4: dx = 1; dy = 1; break;
+        case 5: dy = 1; break;
+        case 6: dx = -1; dy = 1; break;
+        case 7: dx = -1; break;
+        case 8: dx = -1; dy = -1; break;
+        default: break;
+      }
+      if (dx == 0 && dy == 0) {
+        int32_t ldx = (int32_t)rep.lx - 32768;
+        int32_t ldy = (int32_t)rep.ly - 32768;
+        if (abs(ldx) > deadzone) dx = (ldx > 0) ? 1 : -1;
+        if (abs(ldy) > deadzone) dy = (ldy > 0) ? 1 : -1;
+      }
+      if (dx != 0 || dy != 0) {
+        lastSfMoveMs = now;
+        sfShipX = constrain((int)(sfShipX + dx), 1, 8);
+        sfShipY = constrain((int)(sfShipY + dy), 0, MATRIX_H - 1);
+      }
+    }
+  }
+
   void processControllerReport() {
     XboxBleReport rep = latestReport;
     hasNewReport = false;
@@ -1465,7 +2129,7 @@ private:
     uint8_t pressedLo = rep.buttonsLo & ~prevReport.buttonsLo;
     uint8_t pressedHi = rep.buttonsHi & ~prevReport.buttonsHi;
 
-    // View / Back Button (Hi Bit 2): Cycle Modes -> WLED -> Snake -> Tetris -> Pong -> Breakout -> WLED
+    // View / Back Button (Hi Bit 2): Cycle Modes -> WLED -> Snake -> Tetris -> Pong -> Breakout -> Frogger -> Starfighter -> WLED
     if (pressedHi & 0x04) {
       if (activeMode == MODE_WLED) {
         activeMode = MODE_SNAKE;
@@ -1483,6 +2147,14 @@ private:
         activeMode = MODE_BREAKOUT;
         if (bri == 0) bri = 128;
         resetBreakoutGame();
+      } else if (activeMode == MODE_BREAKOUT) {
+        activeMode = MODE_FROGGER;
+        if (bri == 0) bri = 128;
+        resetFroggerGame();
+      } else if (activeMode == MODE_FROGGER) {
+        activeMode = MODE_STARFIGHTER;
+        if (bri == 0) bri = 128;
+        resetStarfighterGame();
       } else {
         activeMode = MODE_WLED;
       }
@@ -1508,6 +2180,16 @@ private:
     }
     if (activeMode == MODE_BREAKOUT) {
       processBreakoutInput(rep, pressedLo, pressedHi);
+      prevReport = rep;
+      return;
+    }
+    if (activeMode == MODE_FROGGER) {
+      processFroggerInput(rep, pressedLo, pressedHi);
+      prevReport = rep;
+      return;
+    }
+    if (activeMode == MODE_STARFIGHTER) {
+      processStarfighterInput(rep, pressedLo, pressedHi);
       prevReport = rep;
       return;
     }
@@ -1624,6 +2306,8 @@ public:
     resetTetrisGame();
     resetPongGame();
     resetBreakoutGame();
+    resetFroggerGame();
+    resetStarfighterGame();
   }
 
   void loop() override {
@@ -1741,6 +2425,15 @@ public:
         stepBreakoutGame();
       }
       strip.trigger();
+    } else if (activeMode == MODE_FROGGER) {
+      stepFroggerGame();
+      strip.trigger();
+    } else if (activeMode == MODE_STARFIGHTER) {
+      if (!sfPaused && !sfGameOver && (now - lastSfStepMs >= 50)) {
+        lastSfStepMs = now;
+        stepStarfighterGame();
+      }
+      strip.trigger();
     }
 
     if (!connected && !isScanning && !isConnecting && ((autoConnectSaved && targetMac.length() > 0) || autoConnectAny)) {
@@ -1753,10 +2446,12 @@ public:
   void handleOverlayDraw() override {
     if (!enabled) return;
     switch (activeMode) {
-      case MODE_SNAKE:    renderSnakeOverlay();    break;
-      case MODE_TETRIS:   renderTetrisOverlay();   break;
-      case MODE_PONG:     renderPongOverlay();     break;
-      case MODE_BREAKOUT: renderBreakoutOverlay(); break;
+      case MODE_SNAKE:       renderSnakeOverlay();       break;
+      case MODE_TETRIS:      renderTetrisOverlay();      break;
+      case MODE_PONG:        renderPongOverlay();        break;
+      case MODE_BREAKOUT:    renderBreakoutOverlay();    break;
+      case MODE_FROGGER:     renderFroggerOverlay();     break;
+      case MODE_STARFIGHTER: renderStarfighterOverlay(); break;
       default: break;
     }
   }
@@ -1793,8 +2488,8 @@ public:
     xbox["mac"] = connectedMac;
     xbox["targetMac"] = targetMac;
     xbox["battery"] = batteryLevel;
-    const char* modeNames[5] = {"wled", "snake", "tetris", "pong", "breakout"};
-    xbox["mode"] = modeNames[activeMode];
+    const char* modeNames[7] = {"wled", "snake", "tetris", "pong", "breakout", "frogger", "starfighter"};
+    xbox["mode"] = (activeMode < 7) ? modeNames[activeMode] : "wled";
     xbox["snakeScore"] = snakeScore;
     xbox["snakeHigh"] = snakeHighScore;
     xbox["tetrisScore"] = tetrisScore;
@@ -1805,6 +2500,15 @@ public:
     xbox["breakoutScore"] = breakoutScore;
     xbox["breakoutLives"] = breakoutLives;
     xbox["breakoutHigh"] = breakoutHighScore;
+    xbox["froggerScore"] = froggerScore;
+    xbox["froggerLives"] = froggerLives;
+    xbox["froggerLevel"] = froggerLevel;
+    xbox["froggerHigh"] = froggerHighScore;
+    xbox["sfScore"] = sfScore;
+    xbox["sfLives"] = sfLives;
+    xbox["sfWave"] = sfWave;
+    xbox["sfBombs"] = sfBombs;
+    xbox["sfHigh"] = sfHighScore;
     xbox["wallWrap"] = snakeWallWrap;
     xbox["snakePal"] = snakePalette;
     xbox["tetrisVert"] = tetrisVerticalHold;
@@ -1879,6 +2583,14 @@ public:
         activeMode = MODE_BREAKOUT;
         if (bri == 0) bri = 128;
         resetBreakoutGame();
+      } else if (g.equalsIgnoreCase("frogger")) {
+        activeMode = MODE_FROGGER;
+        if (bri == 0) bri = 128;
+        resetFroggerGame();
+      } else if (g.equalsIgnoreCase("starfighter")) {
+        activeMode = MODE_STARFIGHTER;
+        if (bri == 0) bri = 128;
+        resetStarfighterGame();
       } else {
         activeMode = MODE_WLED;
       }

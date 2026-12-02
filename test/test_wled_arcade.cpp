@@ -503,24 +503,166 @@ public:
     sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_TETRIS, "View 2 -> Tetris");
     sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_PONG, "View 3 -> Pong");
     sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_BREAKOUT, "View 4 -> Breakout");
-    sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_WLED, "View 5 -> Back to WLED");
+    sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_FROGGER, "View 5 -> Frogger");
+    sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_STARFIGHTER, "View 6 -> Starfighter");
+    sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_WLED, "View 7 -> Back to WLED");
 
     // Verify readFromJsonState game & option toggles
     JsonObject root;
     JsonObject xb = root.createNestedObject("xbox");
-    xb["game"] = "tetris";
+    xb["game"] = "frogger";
     xb["wallWrap"] = false;
     xb["tetrisVert"] = true;
     xb["pong2p"] = true;
     mod.readFromJsonState(root);
-    EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_TETRIS, "readFromJsonState switches game to Tetris");
+    EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_FROGGER, "readFromJsonState switches game to Frogger");
     EXPECT_TRUE(!mod.snakeWallWrap, "readFromJsonState sets wallWrap=false");
     EXPECT_TRUE(mod.tetrisVerticalHold, "readFromJsonState sets tetrisVert=true");
     EXPECT_TRUE(mod.pongTwoPlayer, "readFromJsonState sets pong2p=true");
 
+    xb["game"] = "starfighter";
+    mod.readFromJsonState(root);
+    EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_STARFIGHTER, "readFromJsonState switches game to Starfighter");
+
     JsonObject st;
     mod.addToJsonState(st);
     EXPECT_TRUE(st.containsKey("xbox"), "addToJsonState populates xbox object");
+  }
+
+  static void testFroggerMechanics() {
+    XboxBleUsermod mod;
+    g_mockMillis = 5000;
+    mod.setup();
+    mod.activeMode = XboxBleUsermod::MODE_FROGGER;
+    mod.resetFroggerGame();
+
+    EXPECT_EQ(mod.frogX, (int8_t)15, "Frog starts at x=15");
+    EXPECT_EQ(mod.frogY, (int8_t)7, "Frog starts at bottom grass row y=7");
+    EXPECT_EQ(mod.froggerLives, (uint8_t)3, "Frogger starts with 3 lives");
+    EXPECT_EQ(mod.froggerLevel, (uint8_t)1, "Frogger starts at level 1");
+
+    // Safe forward hop onto open road cell awards +10 points
+    mod.froggerLanes[6] = 0; // clear highway lane 6
+    mod.moveFrog(0, -1);
+    EXPECT_EQ(mod.frogY, (int8_t)6, "Frog hops forward to y=6");
+    EXPECT_EQ(mod.froggerScore, (uint16_t)10, "New furthest row awards +10 pts");
+    mod.moveFrog(0, 1);  // hop back
+    mod.moveFrog(0, -1); // hop forward again -> should NOT double-award +10
+    EXPECT_EQ(mod.froggerScore, (uint16_t)10, "Revisiting already-reached row does not double-score");
+
+    // Highway car collision loses a life and respawns frog
+    mod.froggerLanes[5] = (1u << 15);
+    mod.moveFrog(0, -1);
+    EXPECT_EQ(mod.froggerLives, (uint8_t)2, "Hitting car costs 1 life");
+    EXPECT_EQ(mod.frogY, (int8_t)7, "Frog respawns at y=7 after hit");
+
+    // River log riding carries frog horizontally as lane shifts
+    g_mockMillis += 1000; // clear splash timer
+    mod.frogX = 10;
+    mod.frogY = 3; // River lane 1 moves right (+1)
+    mod.froggerLanes[3] = (0x0000001Fu << 8); // log spans x=8..12
+    mod.froggerLaneLastMs[3] = g_mockMillis;
+    g_mockMillis += 500;
+    mod.stepFroggerGame();
+    EXPECT_EQ(mod.frogX, (int8_t)11, "River log carries frog +1 right");
+    EXPECT_EQ(mod.froggerLives, (uint8_t)2, "Standing on log keeps frog safe");
+
+    // Stepping into river water costs a life
+    mod.froggerLanes[2] = 0; // empty water on row 2
+    mod.moveFrog(0, -1);
+    EXPECT_EQ(mod.froggerLives, (uint8_t)1, "Falling in river water costs 1 life");
+
+    // Goal Lily Pad capture & full 4-pad wave clear bonus
+    g_mockMillis += 1000;
+    uint16_t beforeHomeScore = mod.froggerScore;
+    mod.froggerHomes[0] = true;
+    mod.froggerHomes[1] = true;
+    mod.froggerHomes[2] = true;
+    mod.froggerHomes[3] = false;
+    mod.froggerMinY = 1;
+    mod.frogX = 27; // Lily pad #3 is at x=27..28
+    mod.frogY = 1;
+    mod.froggerLanes[1] = (1u << 27);
+    mod.moveFrog(0, -1); // reaches y=0 pad #3!
+    EXPECT_EQ(mod.froggerLevel, (uint8_t)2, "Filling all 4 lily pads advances to level 2");
+    EXPECT_TRUE(!mod.froggerHomes[0] && !mod.froggerHomes[3], "All 4 pads reset for next level");
+    EXPECT_EQ(mod.froggerScore, (uint16_t)(beforeHomeScore + 10 + 50 + 150), "4th pad awards row +50 +150 wave bonus");
+
+    // Final life loss triggers Game Over
+    mod.froggerLives = 1;
+    mod.froggerLanes[6] = (1u << 15);
+    mod.moveFrog(0, -1);
+    EXPECT_TRUE(mod.froggerGameOver, "Losing last life triggers Frogger Game Over");
+    mod.renderFroggerOverlay();
+  }
+
+  static void testStarfighterMechanics() {
+    XboxBleUsermod mod;
+    g_mockMillis = 8000;
+    mod.setup();
+    mod.activeMode = XboxBleUsermod::MODE_STARFIGHTER;
+    mod.resetStarfighterGame();
+
+    EXPECT_EQ(mod.sfShipX, (int8_t)2, "Starfighter starts at x=2");
+    EXPECT_EQ(mod.sfShipY, (int8_t)3, "Starfighter starts at y=3");
+    EXPECT_EQ(mod.sfLives, (uint8_t)3, "Starfighter starts with 3 shields");
+    EXPECT_EQ(mod.sfBombs, (uint8_t)1, "Starfighter starts with 1 EMP bomb");
+
+    // Laser firing + fire rate cooldown
+    EXPECT_TRUE(mod.fireStarfighterLaser(), "First laser shot fires");
+    EXPECT_TRUE(!mod.fireStarfighterLaser(), "Rapid duplicate shot within 150ms is throttled");
+    g_mockMillis += 200;
+    EXPECT_TRUE(mod.fireStarfighterLaser(), "Laser fires again after cooldown");
+
+    // Laser destroys 1-HP Scout enemy
+    mod.resetStarfighterGame();
+    g_mockMillis = 9000;
+    mod.sfBullets[0] = { true, 10.0f, 3 };
+    mod.sfEnemies[0] = { true, 10.5f, 3.0f, -0.3f, 0.0f, 1, 0, 0 };
+    mod.lastSfSpawnMs = g_mockMillis;
+    mod.stepStarfighterGame();
+    EXPECT_TRUE(!mod.sfEnemies[0].active, "Laser destroys 1-HP Scout");
+    EXPECT_TRUE(!mod.sfBullets[0].active, "Laser is consumed on impact");
+    EXPECT_EQ(mod.sfScore, (uint16_t)10, "Scout kill awards 10 pts");
+    EXPECT_EQ(mod.sfKills, (uint16_t)1, "Kill counter increments");
+
+    // 2-HP Armored Cruiser takes 2 hits (flashes on hit 1, dies on hit 2 for +25 pts)
+    mod.sfBullets[0] = { true, 15.0f, 4 };
+    mod.sfEnemies[0] = { true, 15.5f, 4.0f, -0.2f, 0.0f, 2, 2, 0 };
+    mod.stepStarfighterGame();
+    EXPECT_TRUE(mod.sfEnemies[0].active, "Cruiser survives 1st hit");
+    EXPECT_EQ(mod.sfEnemies[0].hp, (uint8_t)1, "Cruiser drops from 2 HP to 1 HP");
+    EXPECT_TRUE(mod.sfEnemies[0].hitFlash > 0, "Cruiser flashes white on armor hit");
+    mod.sfBullets[0] = { true, 14.5f, 4 };
+    mod.stepStarfighterGame();
+    EXPECT_TRUE(!mod.sfEnemies[0].active, "Cruiser destroyed on 2nd hit");
+    EXPECT_EQ(mod.sfScore, (uint16_t)35, "Cruiser kill awards 25 pts (total 35)");
+
+    // Overdrive EMP Bomb wipes all enemies on screen and consumes 1 bomb
+    mod.sfEnemies[0] = { true, 20.0f, 1.0f, -0.3f, 0.0f, 1, 0, 0 };
+    mod.sfEnemies[1] = { true, 25.0f, 6.0f, -0.3f, 0.0f, 2, 2, 0 };
+    EXPECT_TRUE(mod.triggerStarfighterBomb(), "EMP bomb fires when sfBombs > 0");
+    EXPECT_EQ(mod.sfBombs, (uint8_t)0, "EMP bomb count decrements to 0");
+    EXPECT_TRUE(!mod.sfEnemies[0].active && !mod.sfEnemies[1].active, "EMP bomb clears all active enemies");
+    EXPECT_EQ(mod.sfScore, (uint16_t)55, "EMP bomb awards +10 pts per vaporized enemy");
+    EXPECT_TRUE(!mod.triggerStarfighterBomb(), "Cannot trigger EMP bomb with 0 bombs");
+
+    // Ship collision drops 1 shield and grants 1.4s invulnerability
+    mod.sfEnemies[0] = { true, 2.2f, 3.0f, -0.4f, 0.0f, 1, 0, 0 };
+    mod.stepStarfighterGame();
+    EXPECT_EQ(mod.sfLives, (uint8_t)2, "Enemy collision costs 1 shield");
+    // Immediate second hit during invulnerability must NOT drop another shield
+    mod.sfEnemies[0] = { true, 2.2f, 3.0f, -0.4f, 0.0f, 1, 0, 0 };
+    mod.stepStarfighterGame();
+    EXPECT_EQ(mod.sfLives, (uint8_t)2, "Invulnerability shield prevents instant back-to-back damage");
+
+    // Final shield loss after invulnerability ends -> Game Over
+    mod.sfLives = 1;
+    g_mockMillis += 2000;
+    mod.sfEnemies[0] = { true, 2.2f, 3.0f, -0.4f, 0.0f, 1, 0, 0 };
+    mod.stepStarfighterGame();
+    EXPECT_TRUE(mod.sfGameOver, "Losing last shield triggers Starfighter Game Over");
+    mod.renderStarfighterOverlay();
   }
 };
 
@@ -532,6 +674,8 @@ int main() {
   WledArcadeTestSuite::testTetrisMechanics();
   WledArcadeTestSuite::testPongMechanics();
   WledArcadeTestSuite::testBreakoutMechanics();
+  WledArcadeTestSuite::testFroggerMechanics();
+  WledArcadeTestSuite::testStarfighterMechanics();
   WledArcadeTestSuite::testScrollingMarqueeAndFont();
   WledArcadeTestSuite::testBleSingleClientReconnectAndCoex();
   WledArcadeTestSuite::testModeCyclingAndJsonSettings();
