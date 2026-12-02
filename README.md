@@ -7,7 +7,7 @@ Direct **Xbox Wireless Controller (BLE HID)** + **4-in-1 8x32 Matrix Arcade** us
 * **Native BLE Pairing (`NimBLE-Arduino`):** Scan, bond, and save your Xbox controller MAC directly from the WLED UI, with non-blocking background FreeRTOS connection and automatic ESP32-S3 Wi-Fi/BLE coexistence (`WIFI_PS_MIN_MODEM`).
 * **Full WLED Lighting Control:** Left Stick (360° Hue/Saturation), Right Stick (Brightness), LT/RT Triggers (Effect Speed/Intensity), D-Pad & Bumpers (Effects, Palettes, Presets), A/B/X/Y (Power, Warm White, Random Palette/Effect).
 * **4-in-1 8x32 Matrix Arcade (cycle anytime with View/Back button or Arcade UI):**
-  * **Snake:** D-Pad/Left Stick steering, RT turbo boost, wall-wrap toggle (`X`), and scrolling 5x7 `GAME OVER! SCORE:X` marquee.
+  * **Snake:** D-Pad/Left Stick steering, RT turbo boost, wall-wrap toggle (`X`), timed **Golden Power-Ups** (random **+2 or +3** extra length & bonus points), and scrolling 5x7 `GAME OVER! SCORE:X` marquee.
   * **Tetris:** 8x32 well with ghost landing preview, wall kicks, hard drop (`X`), and horizontal/vertical flip (`LB`).
   * **Pong:** 1-Player vs. AI or **2-Player mode** (`X`) on one controller (Left Stick vs. Right Stick).
   * **Breakout:** 6 rainbow brick columns (48 bricks/wave), 3 lives, and progressive wave speeds.

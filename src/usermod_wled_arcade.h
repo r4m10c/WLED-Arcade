@@ -149,9 +149,18 @@ private:
   uint16_t snakeLen = 3;
   uint16_t snakeScore = 0;
   uint16_t snakeHighScore = 0;
+  uint8_t snakePendingGrowth = 0;
   SnakeDir snakeDir = DIR_RIGHT;
   SnakeDir nextSnakeDir = DIR_RIGHT;
   Point2D foodPos = {16, 4};
+
+  // Snake Power-Up (Golden Bonus Orb: grants +2 or +3 random length & points)
+  static const uint32_t SNAKE_POWERUP_LIFETIME_MS = 9000;
+  bool snakePowerUpActive = false;
+  Point2D snakePowerUpPos = {0, 0};
+  uint8_t snakePowerUpBonus = 2;
+  uint8_t snakePowerUpCooldown = 3;
+  uint32_t snakePowerUpSpawnMs = 0;
 
   uint32_t lastSnakeStepMs = 0;
   uint16_t baseSnakeIntervalMs = 150;
@@ -361,20 +370,37 @@ private:
   // =========================================================================
   // 1. Snake Game Logic
   // =========================================================================
+  bool isSnakeCellOccupied(int8_t x, int8_t y, bool checkFood, bool checkPowerUp) {
+    for (uint16_t i = 0; i < snakeLen; i++) {
+      if (snakeBody[i].x == x && snakeBody[i].y == y) return true;
+    }
+    if (checkFood && foodPos.x == x && foodPos.y == y) return true;
+    if (checkPowerUp && snakePowerUpActive && snakePowerUpPos.x == x && snakePowerUpPos.y == y) return true;
+    return false;
+  }
+
   void spawnFood() {
     for (uint16_t attempts = 0; attempts < 512; attempts++) {
       int8_t fx = random(0, MATRIX_W);
       int8_t fy = random(0, MATRIX_H);
-      bool onSnake = false;
-      for (uint16_t i = 0; i < snakeLen; i++) {
-        if (snakeBody[i].x == fx && snakeBody[i].y == fy) {
-          onSnake = true;
-          break;
-        }
-      }
-      if (!onSnake) {
+      if (!isSnakeCellOccupied(fx, fy, false, true)) {
         foodPos.x = fx;
         foodPos.y = fy;
+        return;
+      }
+    }
+  }
+
+  void spawnSnakePowerUp() {
+    for (uint16_t attempts = 0; attempts < 512; attempts++) {
+      int8_t px = random(0, MATRIX_W);
+      int8_t py = random(0, MATRIX_H);
+      if (!isSnakeCellOccupied(px, py, true, false)) {
+        snakePowerUpPos.x = px;
+        snakePowerUpPos.y = py;
+        snakePowerUpBonus = (uint8_t)random(2, 4); // Randomly grants +2 or +3 extra length
+        snakePowerUpActive = true;
+        snakePowerUpSpawnMs = millis();
         return;
       }
     }
@@ -383,10 +409,15 @@ private:
   void resetSnakeGame() {
     snakeLen = 3;
     snakeScore = 0;
+    snakePendingGrowth = 0;
     snakeDir = DIR_RIGHT;
     nextSnakeDir = DIR_RIGHT;
     snakeGameOver = false;
     snakePaused = false;
+    snakePowerUpActive = false;
+    snakePowerUpBonus = 2;
+    snakePowerUpCooldown = (uint8_t)random(2, 5);
+    snakePowerUpSpawnMs = 0;
 
     int8_t startX = MATRIX_W / 4;
     int8_t startY = MATRIX_H / 2;
@@ -410,6 +441,12 @@ private:
 
   void stepSnakeGame() {
     if (activeMode != MODE_SNAKE || snakePaused || snakeGameOver) return;
+
+    // Expire active power-up if its lifetime has elapsed
+    if (snakePowerUpActive && (millis() - snakePowerUpSpawnMs >= SNAKE_POWERUP_LIFETIME_MS)) {
+      snakePowerUpActive = false;
+      snakePowerUpCooldown = (uint8_t)random(3, 6);
+    }
 
     snakeDir = nextSnakeDir;
     Point2D newHead = snakeBody[0];
@@ -435,7 +472,9 @@ private:
     }
 
     bool ateFood = (newHead.x == foodPos.x && newHead.y == foodPos.y);
-    uint16_t checkLimit = ateFood ? snakeLen : (snakeLen - 1);
+    bool atePowerUp = (snakePowerUpActive && newHead.x == snakePowerUpPos.x && newHead.y == snakePowerUpPos.y);
+    bool willGrow = (ateFood || atePowerUp || snakePendingGrowth > 0) && (snakeLen < MAX_SNAKE_LEN);
+    uint16_t checkLimit = willGrow ? snakeLen : (snakeLen - 1);
 
     for (uint16_t i = 0; i < checkLimit; i++) {
       if (snakeBody[i].x == newHead.x && snakeBody[i].y == newHead.y) {
@@ -445,10 +484,26 @@ private:
       }
     }
 
-    if (ateFood && snakeLen < MAX_SNAKE_LEN) {
-      snakeLen++;
+    if (ateFood) {
+      snakePendingGrowth++;
       snakeScore++;
       if (snakeScore > snakeHighScore) snakeHighScore = snakeScore;
+    }
+
+    if (atePowerUp) {
+      uint8_t bonus = (snakePowerUpBonus >= 2 && snakePowerUpBonus <= 3) ? snakePowerUpBonus : 2;
+      snakePendingGrowth += bonus;
+      snakeScore += bonus;
+      if (snakeScore > snakeHighScore) snakeHighScore = snakeScore;
+      snakePowerUpActive = false;
+      snakePowerUpCooldown = (uint8_t)random(3, 6);
+    }
+
+    if (snakePendingGrowth > 0 && snakeLen < MAX_SNAKE_LEN) {
+      snakeLen++;
+      snakePendingGrowth--;
+    } else if (snakeLen >= MAX_SNAKE_LEN) {
+      snakePendingGrowth = 0;
     }
 
     for (uint16_t i = snakeLen - 1; i > 0; i--) {
@@ -458,6 +513,13 @@ private:
 
     if (ateFood) {
       spawnFood();
+      if (!snakePowerUpActive) {
+        if (snakePowerUpCooldown <= 1) {
+          spawnSnakePowerUp();
+        } else {
+          snakePowerUpCooldown--;
+        }
+      }
     }
   }
 
@@ -480,6 +542,23 @@ private:
 
     uint8_t pulse = beatsin8_t(90, 140, 255);
     setMatrixPixel(foodPos.x, foodPos.y, RGBW32(pulse, 0, 30, 0));
+
+    // Render active Golden Power-Up (+2/+3 length) with shimmer & urgent blink in last 2 seconds
+    if (snakePowerUpActive) {
+      uint32_t elapsed = millis() - snakePowerUpSpawnMs;
+      bool blinkVisible = true;
+      if (elapsed + 2000 >= SNAKE_POWERUP_LIFETIME_MS) {
+        blinkVisible = ((elapsed / 120) % 2) == 0;
+      }
+      if (blinkVisible) {
+        uint8_t shimmer = beatsin8_t(180, 160, 255);
+        // Bright Gold (+2) or Electric Cyan-Gold sparkle (+3)
+        uint32_t puColor = (snakePowerUpBonus >= 3)
+          ? RGBW32(shimmer, 255, 140, 0)
+          : RGBW32(255, shimmer, 0, 0);
+        setMatrixPixel(snakePowerUpPos.x, snakePowerUpPos.y, puColor);
+      }
+    }
 
     for (int16_t i = snakeLen - 1; i >= 0; i--) {
       if (i == 0) {

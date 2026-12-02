@@ -136,6 +136,88 @@ public:
     mod.foodPos = { 0, 0 };
     mod.stepSnakeGame();
     EXPECT_TRUE(mod.snakeGameOver, "Hitting own body triggers game over");
+
+    // Power-up spawn test: bonus must always be 2 or 3 and never overlap snake or food
+    mod.resetSnakeGame();
+    bool saw2 = false, saw3 = false;
+    for (int trial = 0; trial < 40; trial++) {
+      mod.snakePowerUpActive = false;
+      mod.spawnSnakePowerUp();
+      EXPECT_TRUE(mod.snakePowerUpActive, "Power-up becomes active on spawn");
+      EXPECT_TRUE(mod.snakePowerUpBonus == 2 || mod.snakePowerUpBonus == 3, "Power-up grants 2 or 3 extra length");
+      if (mod.snakePowerUpBonus == 2) saw2 = true;
+      if (mod.snakePowerUpBonus == 3) saw3 = true;
+      bool overlapsFood = (mod.snakePowerUpPos.x == mod.foodPos.x && mod.snakePowerUpPos.y == mod.foodPos.y);
+      EXPECT_TRUE(!overlapsFood, "Power-up never spawns on top of regular food");
+      bool overlapsSnake = false;
+      for (uint16_t i = 0; i < mod.snakeLen; i++) {
+        if (mod.snakeBody[i].x == mod.snakePowerUpPos.x && mod.snakeBody[i].y == mod.snakePowerUpPos.y) overlapsSnake = true;
+      }
+      EXPECT_TRUE(!overlapsSnake, "Power-up never spawns on top of snake");
+    }
+    EXPECT_TRUE(saw2 && saw3, "Random power-up produces both +2 and +3 length bonuses");
+
+    // Eating +3 power-up smoothly grows snake by 3 over 3 steps and adds +3 score
+    mod.resetSnakeGame();
+    g_mockMillis = 1000;
+    mod.foodPos = { 0, 0 };
+    mod.snakePowerUpActive = true;
+    mod.snakePowerUpBonus = 3;
+    mod.snakePowerUpSpawnMs = 1000;
+    mod.snakePowerUpPos = { (int8_t)(mod.snakeBody[0].x + 1), mod.snakeBody[0].y };
+    mod.stepSnakeGame();
+    EXPECT_TRUE(!mod.snakePowerUpActive, "Power-up clears once eaten");
+    EXPECT_EQ(mod.snakeScore, (uint16_t)3, "Eating +3 power-up awards 3 points");
+    EXPECT_EQ(mod.snakeLen, (uint16_t)4, "Step 1 after +3 power-up grows length 3 -> 4");
+    EXPECT_EQ(mod.snakePendingGrowth, (uint8_t)2, "2 segments of pending growth remain");
+    mod.stepSnakeGame();
+    EXPECT_EQ(mod.snakeLen, (uint16_t)5, "Step 2 grows length 4 -> 5");
+    mod.stepSnakeGame();
+    EXPECT_EQ(mod.snakeLen, (uint16_t)6, "Step 3 grows length 5 -> 6");
+    EXPECT_EQ(mod.snakePendingGrowth, (uint8_t)0, "All +3 pending growth applied cleanly");
+    mod.stepSnakeGame();
+    EXPECT_EQ(mod.snakeLen, (uint16_t)6, "No extra growth once pending growth reaches 0");
+
+    // Eating +2 power-up smoothly grows snake by 2 over 2 steps
+    mod.resetSnakeGame();
+    g_mockMillis = 2000;
+    mod.foodPos = { 0, 0 };
+    mod.snakePowerUpActive = true;
+    mod.snakePowerUpBonus = 2;
+    mod.snakePowerUpSpawnMs = 2000;
+    mod.snakePowerUpPos = { (int8_t)(mod.snakeBody[0].x + 1), mod.snakeBody[0].y };
+    mod.stepSnakeGame();
+    mod.stepSnakeGame();
+    EXPECT_EQ(mod.snakeLen, (uint16_t)5, "Eating +2 power-up grows length 3 -> 5 over 2 steps");
+    EXPECT_EQ(mod.snakeScore, (uint16_t)2, "Eating +2 power-up awards 2 points");
+
+    // Power-up auto-spawn via cooldown & lifetime expiration test
+    mod.resetSnakeGame();
+    g_mockMillis = 3000;
+    mod.snakePowerUpCooldown = 1;
+    mod.foodPos = { (int8_t)(mod.snakeBody[0].x + 1), mod.snakeBody[0].y };
+    mod.stepSnakeGame();
+    EXPECT_TRUE(mod.snakePowerUpActive, "Power-up spawns automatically when food cooldown hits 0");
+    g_mockMillis = 3000 + XboxBleUsermod::SNAKE_POWERUP_LIFETIME_MS + 100;
+    mod.foodPos = { 0, 0 };
+    mod.stepSnakeGame();
+    EXPECT_TRUE(!mod.snakePowerUpActive, "Unclaimed power-up expires after SNAKE_POWERUP_LIFETIME_MS");
+
+    // Power-up growth near MAX_SNAKE_LEN must clamp safely without buffer overflow
+    mod.resetSnakeGame();
+    mod.snakeLen = XboxBleUsermod::MAX_SNAKE_LEN - 1;
+    for (uint16_t i = 0; i < mod.snakeLen; i++) mod.snakeBody[i] = { (int8_t)(i % 32), (int8_t)(i / 32) };
+    mod.snakeBody[0] = { 10, 4 };
+    mod.snakeDir = XboxBleUsermod::DIR_RIGHT;
+    mod.nextSnakeDir = XboxBleUsermod::DIR_RIGHT;
+    mod.snakePendingGrowth = 3;
+    mod.foodPos = { 0, 0 };
+    // Ensure ahead cell (11, 4) is free of collision for this clamp check
+    for (uint16_t i = 0; i < mod.snakeLen; i++) {
+      if (mod.snakeBody[i].x == 11 && mod.snakeBody[i].y == 4) mod.snakeBody[i] = { 30, 7 };
+    }
+    mod.stepSnakeGame();
+    EXPECT_EQ(mod.snakeLen, XboxBleUsermod::MAX_SNAKE_LEN, "Snake length safely clamps at MAX_SNAKE_LEN");
   }
 
   static void testTetrisMechanics() {
