@@ -713,11 +713,34 @@ public:
     EXPECT_TRUE(mod.dashRipples[0].active, "Landing on platform spawns an active ripple wave");
     EXPECT_EQ(mod.dashRipples[0].surfaceY, (int8_t)5, "Ripple propagates on the landed platform surface row (y=5)");
 
-    // Step again -> ripple radius expands outward and propagates across the platform
+    // Step again -> ripple radius expands outward and propagates across the ENTIRE screen (including sky!)
     float r0 = mod.dashRipples[0].radius;
     mod.stepGeoDashGame();
     EXPECT_TRUE(mod.dashRipples[0].radius > r0, "Ripple wave expands outward over subsequent ticks");
+    mod.dashRipples[0].originX = 5.0f;
+    mod.dashRipples[0].surfaceY = 5;
+    mod.dashRipples[0].radius = 3.0f;
+    mod.dashLevel = 1;
     mod.renderGeoDashOverlay();
+    uint32_t skyNearRipple = strip.fb[2][5]; // distance from (5,5) to (5,2) is 3.0 -> right on the ripple ring!
+    uint32_t skyFar = strip.fb[0][28];       // distant background sky pixel at Level 1
+    EXPECT_TRUE(skyNearRipple != skyFar, "Full-screen ripple illuminates background sky pixels beyond the platform");
+
+    // Different levels change background theme color
+    mod.dashRipples[0].active = false;
+    mod.dashLevel = 1;
+    mod.renderGeoDashOverlay();
+    uint32_t bgLv1 = strip.fb[0][28];
+    mod.dashLevel = 2;
+    mod.renderGeoDashOverlay();
+    uint32_t bgLv2 = strip.fb[0][28];
+    EXPECT_TRUE(bgLv1 != bgLv2, "Level 2 uses a different background color theme than Level 1");
+
+    // Verify NO boost/trail pixel behind airborne player cube
+    mod.dashOnGround = false;
+    mod.dashY = 2.0f;
+    mod.renderGeoDashOverlay();
+    EXPECT_EQ(strip.fb[2][XboxBleUsermod::DASH_PLAYER_X - 1], bgLv2, "Airborne cube has no boost/trail pixel behind it");
 
     // Spike collision triggers Game Over
     mod.resetGeoDashGame();

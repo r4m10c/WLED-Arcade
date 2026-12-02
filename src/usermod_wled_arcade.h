@@ -341,6 +341,7 @@ private:
   uint8_t dashPatternLeft = 0;
   uint8_t dashSafeCols = 0;
   uint8_t dashRippleHue = 135;
+  uint8_t dashLevel = 1;
   uint16_t dashScore = 0;
   uint16_t dashHighScore = 0;
   bool dashPaused = false;
@@ -1790,6 +1791,7 @@ private:
     dashPattern = 0;
     dashPatternLeft = 0;
     dashSafeCols = 3;
+    dashLevel = 1;
     dashScore = 0;
     dashPaused = false;
     dashGameOver = false;
@@ -1828,15 +1830,16 @@ private:
       dashSolid[MATRIX_W - 1] = ns;
       dashSpike[MATRIX_W - 1] = nsp;
       dashScore++;
+      dashLevel = (uint8_t)(1 + (dashScore / 50));
       if (dashScore > dashHighScore) dashHighScore = dashScore;
     }
 
-    // 2. Advance & scroll active platform ripples
+    // 2. Advance & scroll active full-screen landing ripples
     for (uint8_t i = 0; i < MAX_DASH_RIPPLES; i++) {
       if (!dashRipples[i].active) continue;
       dashRipples[i].originX -= (float)scrolledCols;
-      dashRipples[i].radius += 0.90f;
-      if (dashRipples[i].radius > 11.5f || (dashRipples[i].originX + dashRipples[i].radius) < -1.0f) {
+      dashRipples[i].radius += 1.05f;
+      if (dashRipples[i].radius > 20.0f || (dashRipples[i].originX + dashRipples[i].radius) < -2.0f) {
         dashRipples[i].active = false;
       }
     }
@@ -1906,42 +1909,73 @@ private:
       renderScrollingGameOver(dashScore);
       return;
     }
-    clearMatrix();
 
-    // 1. Render solid floor & procedural platforms + propagating landing ripples
+    // Level-based atmospheric background themes (subtle so cube, spikes & ripples pop)
+    static const uint8_t LEVEL_BG[6][3] = {
+      {  4, 10, 34 }, // Level 1: Deep Electric Blue
+      { 24,  4, 34 }, // Level 2: Synthwave Purple
+      {  3, 24, 14 }, // Level 3: Emerald Cyber
+      { 30,  5, 10 }, // Level 4: Crimson Sunset
+      { 28, 16,  3 }, // Level 5: Golden Amber
+      {  3, 22, 30 }  // Level 6: Teal Abyss
+    };
+    uint8_t themeIdx = (uint8_t)((dashLevel > 0 ? (dashLevel - 1) : 0) % 6);
+    uint8_t bgR = LEVEL_BG[themeIdx][0];
+    uint8_t bgG = LEVEL_BG[themeIdx][1];
+    uint8_t bgB = LEVEL_BG[themeIdx][2];
+
+    // 1. Render level-colored background, floor/platforms, and FULL-SCREEN radial landing ripples
     for (uint8_t x = 0; x < MATRIX_W; x++) {
       for (uint8_t y = 0; y < MATRIX_H; y++) {
-        if (dashSolid[x] & (1u << y)) {
-          // Base color: deep indigo-blue floor (y=7), glowing teal-blue elevated platforms (y<7)
-          uint8_t br = (y == 7) ? 18 : 0;
-          uint8_t bg = (y == 7) ? 28 : 95;
-          uint8_t bb = (y == 7) ? 70 : 140;
+        uint8_t pr = bgR;
+        uint8_t pg = bgG;
+        uint8_t pb = bgB;
 
-          // Blend any active ripple wave propagating along this platform/floor row
-          for (uint8_t ri = 0; ri < MAX_DASH_RIPPLES; ri++) {
-            if (!dashRipples[ri].active || dashRipples[ri].surfaceY != (int8_t)y) continue;
-            float dist = fabs((float)x - dashRipples[ri].originX);
-            float waveDelta = fabs(dist - dashRipples[ri].radius);
-            if (waveDelta < 1.6f) {
-              float falloff = max(0.0f, 1.0f - (dashRipples[ri].radius / 11.5f));
-              float crest = (1.0f - (waveDelta / 1.6f)) * falloff;
-              CRGB rc = CHSV(dashRipples[ri].hue, (waveDelta < 0.55f) ? 80 : 230, 255);
-              br = (uint8_t)min(255, (int)br + (int)(rc.r * crest));
-              bg = (uint8_t)min(255, (int)bg + (int)(rc.g * crest));
-              bb = (uint8_t)min(255, (int)bb + (int)(rc.b * crest));
-            }
+        if (dashSolid[x] & (1u << y)) {
+          if (y == 7) {
+            // Distinct bright floor strip tinted with the level theme
+            pr = (uint8_t)min(255, (int)bgR + 28);
+            pg = (uint8_t)min(255, (int)bgG + 40);
+            pb = (uint8_t)min(255, (int)bgB + 78);
+          } else {
+            // Crisp elevated platforms
+            pr = 0;
+            pg = 125;
+            pb = 175;
           }
-          setMatrixPixel(x, y, RGBW32(br, bg, bb, 0));
+        }
+
+        // Propagate 2D circular landing ripple across the ENTIRE 32x8 screen
+        for (uint8_t ri = 0; ri < MAX_DASH_RIPPLES; ri++) {
+          if (!dashRipples[ri].active) continue;
+          float dx = (float)x - dashRipples[ri].originX;
+          float dy = (float)y - (float)dashRipples[ri].surfaceY;
+          float dist = sqrtf(dx * dx + dy * dy);
+          float waveDelta = fabs(dist - dashRipples[ri].radius);
+          if (waveDelta < 1.85f) {
+            float falloff = max(0.0f, 1.0f - (dashRipples[ri].radius / 20.0f));
+            float crest = (1.0f - (waveDelta / 1.85f)) * falloff;
+            // Brighter on platforms/floor, smooth neon shockwave across the background sky
+            float strength = (dashSolid[x] & (1u << y)) ? 1.0f : 0.72f;
+            CRGB rc = CHSV(dashRipples[ri].hue, (waveDelta < 0.55f) ? 90 : 230, 255);
+            pr = (uint8_t)min(255, (int)pr + (int)(rc.r * crest * strength));
+            pg = (uint8_t)min(255, (int)pg + (int)(rc.g * crest * strength));
+            pb = (uint8_t)min(255, (int)pb + (int)(rc.b * crest * strength));
+          }
         }
 
         if (dashSpike[x] & (1u << y)) {
-          uint8_t spPulse = beatsin8_t(150, 175, 255);
-          setMatrixPixel(x, y, RGBW32(spPulse, 15, 30, 0));
+          uint8_t spPulse = beatsin8_t(150, 185, 255);
+          pr = spPulse;
+          pg = 15;
+          pb = 30;
         }
+
+        setMatrixPixel(x, y, RGBW32(pr, pg, pb, 0));
       }
     }
 
-    // 2. Render Player Neon Cube + subtle jump trail
+    // 2. Render crisp single-pixel Player Cube (no boost/trail effect)
     int8_t py = constrain((int)(dashY + 0.45f), 0, MATRIX_H - 1);
     if (dashGameOver) {
       bool flash = ((millis() - gameOverAnimMs) / 140) % 2 == 0;
@@ -1950,9 +1984,6 @@ private:
       if (DASH_PLAYER_X > 0) setMatrixPixel(DASH_PLAYER_X - 1, (uint8_t)py, c);
       if (py > 0) setMatrixPixel(DASH_PLAYER_X, (uint8_t)(py - 1), c);
     } else {
-      if (!dashOnGround && DASH_PLAYER_X > 0) {
-        setMatrixPixel(DASH_PLAYER_X - 1, (uint8_t)py, RGBW32(60, 140, 255, 0));
-      }
       uint32_t cubeCol = dashPaused ? RGBW32(255, 180, 0, 0) : RGBW32(255, 255, 60, 0);
       setMatrixPixel(DASH_PLAYER_X, (uint8_t)py, cubeCol);
     }
@@ -3112,6 +3143,7 @@ public:
     xbox["sfBombs"] = sfBombs;
     xbox["sfHigh"] = sfHighScore;
     xbox["dashScore"] = dashScore;
+    xbox["dashLevel"] = dashLevel;
     xbox["dashHigh"] = dashHighScore;
     xbox["racerScore"] = racerScore;
     xbox["racerSpeed"] = racerSpeedLevel;

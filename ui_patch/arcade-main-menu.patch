@@ -62,7 +62,7 @@ index 09207f0..c4c9cd9 100644
  	<div id="klv2D" style="width:100%; height:100%">Loading...</div>
  </div>
 diff --git a/wled00/data/index.js b/wled00/data/index.js
-index da73a0e..98824a1 100644
+index da73a0e..e838eb8 100644
 --- a/wled00/data/index.js
 +++ b/wled00/data/index.js
 @@ -1,6 +1,7 @@
@@ -182,7 +182,7 @@ index da73a0e..98824a1 100644
 +	} else if (x.mode === 'starfighter') {
 +		h += '<div class="ac-score"><b>STARFIGHTER</b> &mdash; Score: <b>' + (x.sfScore || 0) + '</b> &nbsp;|&nbsp; Wv: <b>' + (x.sfWave || 1) + '</b> &nbsp;|&nbsp; EMP: <b>' + (x.sfBombs || 0) + '</b></div>';
 +	} else if (x.mode === 'geodash') {
-+		h += '<div class="ac-score"><b>GEO DASH</b> &mdash; Score: <b>' + (x.dashScore || 0) + '</b> &nbsp;|&nbsp; Best: <b>' + (x.dashHigh || 0) + '</b></div>';
++		h += '<div class="ac-score"><b>GEO DASH</b> &mdash; Score: <b>' + (x.dashScore || 0) + '</b> &nbsp;|&nbsp; Lv: <b>' + (x.dashLevel || 1) + '</b> &nbsp;|&nbsp; Best: <b>' + (x.dashHigh || 0) + '</b></div>';
 +	} else if (x.mode === 'racer') {
 +		h += '<div class="ac-score"><b>BRICK RACER</b> &mdash; Score: <b>' + (x.racerScore || 0) + '</b> &nbsp;|&nbsp; Spd: <b>' + (x.racerSpeed || 1) + '</b></div>';
 +	}
