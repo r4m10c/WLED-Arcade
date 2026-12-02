@@ -833,6 +833,91 @@ public:
     EXPECT_EQ(mod.racerLane, (uint8_t)1, "D-Pad Down switches player car to bottom lane");
     EXPECT_TRUE(mod.racerGameOver, "Swerving into rival car triggers immediate Brick Racer crash");
   }
+
+  static void testHighScorePersistenceAndReset() {
+    XboxBleUsermod mod;
+    g_mockMillis = 20000;
+    mod.setup();
+
+    // 1. Pong win streak tracks pongHighScore on Left wins and resets streak on loss
+    mod.activeMode = XboxBleUsermod::MODE_PONG;
+    mod.resetPongGame();
+    mod.pongScoreLeft = 6;
+    mod.pongBallX = 31.8f;
+    mod.pongBallVX = 0.65f;
+    mod.stepPongGame();
+    EXPECT_EQ(mod.pongWinStreak, (uint16_t)1, "Pong Left victory increments win streak to 1");
+    EXPECT_EQ(mod.pongHighScore, (uint16_t)1, "Pong high score records best win streak");
+    mod.resetPongGame();
+    mod.pongScoreLeft = 6;
+    mod.pongBallX = 31.8f;
+    mod.pongBallVX = 0.65f;
+    mod.stepPongGame();
+    EXPECT_EQ(mod.pongHighScore, (uint16_t)2, "Consecutive Pong win updates best streak to 2");
+    mod.resetPongGame();
+    mod.pongScoreRight = 6;
+    mod.pongBallX = 0.1f;
+    mod.pongBallVX = -0.65f;
+    mod.stepPongGame();
+    EXPECT_EQ(mod.pongWinStreak, (uint16_t)0, "Pong loss resets active win streak");
+    EXPECT_EQ(mod.pongHighScore, (uint16_t)2, "Pong loss preserves all-time best streak");
+
+    // 2. Flash-wear safety: setting a new high score marks highScoreDirty without spamming configNeedsWrite mid-game,
+    //    then flushes configNeedsWrite ONCE when the game ends in loop().
+    configNeedsWrite = false;
+    mod.activeMode = XboxBleUsermod::MODE_SNAKE;
+    mod.resetSnakeGame();
+    mod.foodPos = { (int8_t)(mod.snakeBody[0].x + 1), mod.snakeBody[0].y };
+    mod.stepSnakeGame();
+    EXPECT_TRUE(mod.highScoreDirty, "New record marks highScoreDirty=true");
+    EXPECT_TRUE(mod.newRecordThisRun, "New record sets newRecordThisRun=true");
+    EXPECT_TRUE(!configNeedsWrite, "Mid-game scoring does not immediately trigger flash write");
+    mod.snakeGameOver = true;
+    mod.loop();
+    EXPECT_TRUE(configNeedsWrite, "Game Over flushes dirty high score to WLED config");
+    EXPECT_TRUE(!mod.highScoreDirty, "highScoreDirty clears after flush");
+
+    // 3. All 8 high scores round-trip through WLED config (addToConfig -> readFromConfig)
+    mod.snakeHighScore = 42;
+    mod.tetrisHighScore = 310;
+    mod.pongHighScore = 5;
+    mod.breakoutHighScore = 240;
+    mod.froggerHighScore = 480;
+    mod.sfHighScore = 620;
+    mod.dashHighScore = 195;
+    mod.racerHighScore = 370;
+
+    JsonObject cfgRoot;
+    mod.addToConfig(cfgRoot);
+
+    XboxBleUsermod restored;
+    restored.setup();
+    EXPECT_TRUE(restored.readFromConfig(cfgRoot), "readFromConfig succeeds");
+    EXPECT_EQ(restored.snakeHighScore, (uint16_t)42, "Restored Snake high score");
+    EXPECT_EQ(restored.tetrisHighScore, (uint16_t)310, "Restored Tetris high score");
+    EXPECT_EQ(restored.pongHighScore, (uint16_t)5, "Restored Pong high score");
+    EXPECT_EQ(restored.breakoutHighScore, (uint16_t)240, "Restored Breakout high score");
+    EXPECT_EQ(restored.froggerHighScore, (uint16_t)480, "Restored Frogger high score");
+    EXPECT_EQ(restored.sfHighScore, (uint16_t)620, "Restored Starfighter high score");
+    EXPECT_EQ(restored.dashHighScore, (uint16_t)195, "Restored GeoDash high score");
+    EXPECT_EQ(restored.racerHighScore, (uint16_t)370, "Restored BrickRacer high score");
+
+    // 4. JSON resetHighs clears all 8 high scores and marks configNeedsWrite
+    configNeedsWrite = false;
+    JsonObject rstRoot;
+    JsonObject rstXb = rstRoot.createNestedObject("xbox");
+    rstXb["resetHighs"] = true;
+    restored.readFromJsonState(rstRoot);
+    EXPECT_EQ(restored.snakeHighScore, (uint16_t)0, "resetHighs clears Snake high");
+    EXPECT_EQ(restored.tetrisHighScore, (uint16_t)0, "resetHighs clears Tetris high");
+    EXPECT_EQ(restored.pongHighScore, (uint16_t)0, "resetHighs clears Pong high");
+    EXPECT_EQ(restored.breakoutHighScore, (uint16_t)0, "resetHighs clears Breakout high");
+    EXPECT_EQ(restored.froggerHighScore, (uint16_t)0, "resetHighs clears Frogger high");
+    EXPECT_EQ(restored.sfHighScore, (uint16_t)0, "resetHighs clears Starfighter high");
+    EXPECT_EQ(restored.dashHighScore, (uint16_t)0, "resetHighs clears GeoDash high");
+    EXPECT_EQ(restored.racerHighScore, (uint16_t)0, "resetHighs clears BrickRacer high");
+    EXPECT_TRUE(configNeedsWrite, "resetHighs schedules config save");
+  }
 };
 
 int main() {
@@ -847,6 +932,7 @@ int main() {
   WledArcadeTestSuite::testStarfighterMechanics();
   WledArcadeTestSuite::testGeoDashMechanics();
   WledArcadeTestSuite::testBrickRacerMechanics();
+  WledArcadeTestSuite::testHighScorePersistenceAndReset();
   WledArcadeTestSuite::testScrollingMarqueeAndFont();
   WledArcadeTestSuite::testBleSingleClientReconnectAndCoex();
   WledArcadeTestSuite::testModeCyclingAndJsonSettings();

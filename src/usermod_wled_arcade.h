@@ -219,6 +219,8 @@ private:
   float pongBallVY = 0.30f;
   uint8_t pongScoreLeft = 0;
   uint8_t pongScoreRight = 0;
+  uint16_t pongWinStreak = 0;
+  uint16_t pongHighScore = 0;
   uint32_t lastPongStepMs = 0;
   uint32_t lastPongPaddleMs = 0;
 
@@ -373,6 +375,40 @@ private:
   uint32_t lastRacerStepMs = 0;
   RacerCar racerCars[MAX_RACER_CARS];
 
+  // --- Shared Persistent High-Score State (All 8 Games) ---
+  bool highScoreDirty = false;
+  bool newRecordThisRun = false;
+
+  void updateHighScore(uint16_t score, uint16_t& highScore) {
+    if (score > highScore) {
+      highScore = score;
+      highScoreDirty = true;
+      newRecordThisRun = true;
+    }
+  }
+
+  void flushHighScoresIfDirty() {
+    if (highScoreDirty) {
+      highScoreDirty = false;
+      configNeedsWrite = true;
+    }
+  }
+
+  void resetAllHighScores() {
+    snakeHighScore = 0;
+    tetrisHighScore = 0;
+    pongWinStreak = 0;
+    pongHighScore = 0;
+    breakoutHighScore = 0;
+    froggerHighScore = 0;
+    sfHighScore = 0;
+    dashHighScore = 0;
+    racerHighScore = 0;
+    highScoreDirty = false;
+    newRecordThisRun = false;
+    configNeedsWrite = true;
+  }
+
   // =========================================================================
   // 8x32 Pixel Addressing Helpers
   // =========================================================================
@@ -470,6 +506,8 @@ private:
     char msg[40];
     if (customPrefix) {
       snprintf(msg, sizeof(msg), "%s %u", customPrefix, (unsigned)scoreVal);
+    } else if (newRecordThisRun) {
+      snprintf(msg, sizeof(msg), "NEW BEST! SCORE:%u", (unsigned)scoreVal);
     } else {
       snprintf(msg, sizeof(msg), "GAME OVER! SCORE:%u", (unsigned)scoreVal);
     }
@@ -551,6 +589,8 @@ private:
   }
 
   void resetSnakeGame() {
+    flushHighScoresIfDirty();
+    newRecordThisRun = false;
     snakeLen = 3;
     snakeScore = 0;
     snakePendingGrowth = 0;
@@ -631,14 +671,14 @@ private:
     if (ateFood) {
       snakePendingGrowth++;
       snakeScore++;
-      if (snakeScore > snakeHighScore) snakeHighScore = snakeScore;
+      updateHighScore(snakeScore, snakeHighScore);
     }
 
     if (atePowerUp) {
       uint8_t bonus = (snakePowerUpBonus >= 2 && snakePowerUpBonus <= 3) ? snakePowerUpBonus : 2;
       snakePendingGrowth += bonus;
       snakeScore += bonus;
-      if (snakeScore > snakeHighScore) snakeHighScore = snakeScore;
+      updateHighScore(snakeScore, snakeHighScore);
       snakePowerUpActive = false;
       snakePowerUpCooldown = (uint8_t)random(3, 6);
     }
@@ -791,6 +831,8 @@ private:
   }
 
   void resetTetrisGame() {
+    flushHighScoresIfDirty();
+    newRecordThisRun = false;
     memset(tetrisBoard, 0, sizeof(tetrisBoard));
     tetrisScore = 0;
     tetrisLines = 0;
@@ -838,7 +880,7 @@ private:
       static const uint16_t LINE_POINTS[5] = {0, 10, 30, 60, 100};
       tetrisLines += cleared;
       tetrisScore += LINE_POINTS[min((uint8_t)4, cleared)];
-      if (tetrisScore > tetrisHighScore) tetrisHighScore = tetrisScore;
+      updateHighScore(tetrisScore, tetrisHighScore);
     }
 
     spawnTetrisPiece();
@@ -923,6 +965,8 @@ private:
   }
 
   void resetPongGame() {
+    flushHighScoresIfDirty();
+    newRecordThisRun = false;
     pongScoreLeft = 0;
     pongScoreRight = 0;
     pongLeftY = 2;
@@ -981,6 +1025,7 @@ private:
     if (pongBallX < 0.0f) {
       pongScoreRight++;
       if (pongScoreRight >= PONG_WIN_SCORE) {
+        pongWinStreak = 0;
         pongGameOver = true;
         gameOverAnimMs = millis();
       } else {
@@ -989,6 +1034,9 @@ private:
     } else if (pongBallX >= MATRIX_W) {
       pongScoreLeft++;
       if (pongScoreLeft >= PONG_WIN_SCORE) {
+        pongWinStreak++;
+        updateHighScore(pongWinStreak, pongHighScore);
+        flushHighScoresIfDirty();
         pongGameOver = true;
         gameOverAnimMs = millis();
       } else {
@@ -1052,6 +1100,8 @@ private:
   }
 
   void resetBreakoutGame() {
+    flushHighScoresIfDirty();
+    newRecordThisRun = false;
     refillBreakoutBricks();
     breakoutLives = 3;
     breakoutScore = 0;
@@ -1103,7 +1153,7 @@ private:
         breakoutBricks[colIdx] &= ~(1 << by);
         breakoutBallVX = -breakoutBallVX;
         breakoutScore += 5;
-        if (breakoutScore > breakoutHighScore) breakoutHighScore = breakoutScore;
+        updateHighScore(breakoutScore, breakoutHighScore);
 
         // Check if all 48 bricks cleared -> next wave!
         bool anyLeft = false;
@@ -1238,6 +1288,8 @@ private:
   }
 
   void resetFroggerGame() {
+    flushHighScoresIfDirty();
+    newRecordThisRun = false;
     froggerLives = 3;
     froggerLevel = 1;
     froggerScore = 0;
@@ -1295,7 +1347,7 @@ private:
           froggerLevel++;
           for (uint8_t i = 0; i < FROGGER_HOME_COUNT; i++) froggerHomes[i] = false;
         }
-        if (froggerScore > froggerHighScore) froggerHighScore = froggerScore;
+        updateHighScore(froggerScore, froggerHighScore);
         respawnFrog();
       }
     }
@@ -1314,7 +1366,7 @@ private:
     if (frogY < froggerMinY) {
       froggerMinY = frogY;
       froggerScore += 10;
-      if (froggerScore > froggerHighScore) froggerHighScore = froggerScore;
+      updateHighScore(froggerScore, froggerHighScore);
     }
     checkFroggerState();
   }
@@ -1413,6 +1465,8 @@ private:
   }
 
   void resetStarfighterGame() {
+    flushHighScoresIfDirty();
+    newRecordThisRun = false;
     sfShipX = 2;
     sfShipY = 3;
     sfLives = 3;
@@ -1468,7 +1522,7 @@ private:
       }
     }
     sfWave = (uint8_t)(1 + (sfKills / 10));
-    if (sfScore > sfHighScore) sfHighScore = sfScore;
+    updateHighScore(sfScore, sfHighScore);
     return true;
   }
 
@@ -1550,7 +1604,7 @@ private:
             sfKills++;
             if (sfKills % 15 == 0 && sfBombs < 3) sfBombs++;
             sfWave = (uint8_t)(1 + (sfKills / 10));
-            if (sfScore > sfHighScore) sfHighScore = sfScore;
+            updateHighScore(sfScore, sfHighScore);
           }
           break;
         }
@@ -1769,6 +1823,8 @@ private:
   }
 
   void resetGeoDashGame() {
+    flushHighScoresIfDirty();
+    newRecordThisRun = false;
     for (uint8_t x = 0; x < MATRIX_W; x++) {
       dashSolid[x] = (1u << 7);
       dashSpike[x] = 0;
@@ -1831,7 +1887,7 @@ private:
       dashSpike[MATRIX_W - 1] = nsp;
       dashScore++;
       dashLevel = (uint8_t)(1 + (dashScore / 50));
-      if (dashScore > dashHighScore) dashHighScore = dashScore;
+      updateHighScore(dashScore, dashHighScore);
     }
 
     // 2. Advance & scroll active platform ripples
@@ -2014,6 +2070,8 @@ private:
   }
 
   void resetBrickRacerGame() {
+    flushHighScoresIfDirty();
+    newRecordThisRun = false;
     racerLane = 0;
     racerTurbo = false;
     racerScrollPhase = 0;
@@ -2080,7 +2138,7 @@ private:
         racerPassed++;
         racerScore += racerTurbo ? 20 : 10;
         racerSpeedLevel = (uint8_t)min(10, 1 + (int)(racerPassed / 8));
-        if (racerScore > racerHighScore) racerHighScore = racerScore;
+        updateHighScore(racerScore, racerHighScore);
       }
       if (racerCars[i].x < -4) {
         racerCars[i].active = false;
@@ -3064,6 +3122,20 @@ public:
       strip.trigger();
     }
 
+    // Persist any newly achieved high score cleanly once a game finishes or returns to WLED
+    if (highScoreDirty) {
+      bool shouldFlush = (activeMode == MODE_WLED) ||
+        (activeMode == MODE_SNAKE && snakeGameOver) ||
+        (activeMode == MODE_TETRIS && tetrisGameOver) ||
+        (activeMode == MODE_PONG && pongGameOver) ||
+        (activeMode == MODE_BREAKOUT && breakoutGameOver) ||
+        (activeMode == MODE_FROGGER && froggerGameOver) ||
+        (activeMode == MODE_STARFIGHTER && sfGameOver) ||
+        (activeMode == MODE_GEODASH && dashGameOver) ||
+        (activeMode == MODE_RACER && racerGameOver);
+      if (shouldFlush) flushHighScoresIfDirty();
+    }
+
     if (!connected && !isScanning && !isConnecting && ((autoConnectSaved && targetMac.length() > 0) || autoConnectAny)) {
       if (now - lastScanAttemptMs > scanIntervalMs) {
         startScan(false);
@@ -3127,6 +3199,8 @@ public:
     xbox["tetrisHigh"] = tetrisHighScore;
     xbox["pongLeft"] = pongScoreLeft;
     xbox["pongRight"] = pongScoreRight;
+    xbox["pongStreak"] = pongWinStreak;
+    xbox["pongHigh"] = pongHighScore;
     xbox["breakoutScore"] = breakoutScore;
     xbox["breakoutLives"] = breakoutLives;
     xbox["breakoutHigh"] = breakoutHighScore;
@@ -3145,6 +3219,7 @@ public:
     xbox["racerScore"] = racerScore;
     xbox["racerSpeed"] = racerSpeedLevel;
     xbox["racerHigh"] = racerHighScore;
+    xbox["newBest"] = newRecordThisRun;
     xbox["wallWrap"] = snakeWallWrap;
     xbox["snakePal"] = snakePalette;
     xbox["tetrisVert"] = tetrisVerticalHold;
@@ -3179,6 +3254,10 @@ public:
 
     if (xbox["clear_bonds"] | false) {
       pendingClearBonds = true;
+    }
+
+    if (xbox["resetHighs"] | false) {
+      resetAllHighScores();
     }
 
     if (xbox.containsKey("wallWrap")) {
@@ -3256,6 +3335,14 @@ public:
     top["pongTwoPlayer"] = pongTwoPlayer;
     top["serpentine8x32"] = customSerpentine;
     top["columnMajor8x32"] = customColumnMajor;
+    top["hsSnake"] = snakeHighScore;
+    top["hsTetris"] = tetrisHighScore;
+    top["hsPong"] = pongHighScore;
+    top["hsBreakout"] = breakoutHighScore;
+    top["hsFrogger"] = froggerHighScore;
+    top["hsStarfighter"] = sfHighScore;
+    top["hsGeoDash"] = dashHighScore;
+    top["hsRacer"] = racerHighScore;
   }
 
   bool readFromConfig(JsonObject& root) override {
@@ -3276,6 +3363,14 @@ public:
     getJsonValue(top["pongTwoPlayer"], pongTwoPlayer);
     getJsonValue(top["serpentine8x32"], customSerpentine);
     getJsonValue(top["columnMajor8x32"], customColumnMajor);
+    getJsonValue(top["hsSnake"], snakeHighScore);
+    getJsonValue(top["hsTetris"], tetrisHighScore);
+    getJsonValue(top["hsPong"], pongHighScore);
+    getJsonValue(top["hsBreakout"], breakoutHighScore);
+    getJsonValue(top["hsFrogger"], froggerHighScore);
+    getJsonValue(top["hsStarfighter"], sfHighScore);
+    getJsonValue(top["hsGeoDash"], dashHighScore);
+    getJsonValue(top["hsRacer"], racerHighScore);
     return true;
   }
 

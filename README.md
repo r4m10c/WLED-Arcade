@@ -3,7 +3,7 @@
 Direct **Xbox Wireless Controller (BLE HID)** + **8-in-1 8x32 Matrix Arcade** usermod running natively on **WLED v16** (ESP32 / ESP32-S3)—no PC, Raspberry Pi, or bridge script required.
 
 ## Highlights
-* **Dedicated "Arcade" Main Menu in WLED:** Native gamepad button right in WLED's top bar for BLE scanning, pairing, game launching, live scores, and game settings toggles.
+* **Dedicated "Arcade" Main Menu in WLED:** Native gamepad button right in WLED's top bar for BLE scanning, pairing, game launching, persistent **All-8 High Scores Leaderboard**, and game settings toggles.
 * **Native BLE Pairing (`NimBLE-Arduino`):** Scan, bond, and save your Xbox controller MAC directly from the WLED UI, with non-blocking background FreeRTOS connection and automatic ESP32-S3 Wi-Fi/BLE coexistence (`WIFI_PS_MIN_MODEM`).
 * **Full WLED Lighting Control:** Left Stick (360° Hue/Saturation), Right Stick (Brightness), LT/RT Triggers (Effect Speed/Intensity), D-Pad & Bumpers (Effects, Palettes, Presets), A/B/X/Y (Power, Warm White, Random Palette/Effect).
 * **8-in-1 8x32 Matrix Arcade (cycle anytime with View/Back button or Arcade UI):**

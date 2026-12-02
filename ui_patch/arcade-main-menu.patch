@@ -12,7 +12,7 @@ index f1cab8f..89f396b 100644
  }
  
 diff --git a/wled00/data/index.htm b/wled00/data/index.htm
-index 09207f0..c4c9cd9 100644
+index 09207f0..8d6d856 100644
 --- a/wled00/data/index.htm
 +++ b/wled00/data/index.htm
 @@ -24,6 +24,7 @@
@@ -23,7 +23,7 @@ index 09207f0..c4c9cd9 100644
  			<button id="buttonNodes" onclick="toggleNodes()"><i class="icons">&#xe22d;</i><p class="tab-label">Nodes</p></button>
  			<button onclick="window.location.href=getURL('/settings');"><i class="icons">&#xe0a2;</i><p class="tab-label">Config</p></button>
  			<button id="buttonPcm" onclick="togglePcMode(true)"><i class="icons">&#xe23d;</i><p class="tab-label">PC Mode</p></button>
-@@ -361,6 +362,37 @@
+@@ -361,6 +362,40 @@
  	</div>
  </div>
  
@@ -50,6 +50,9 @@ index 09207f0..c4c9cd9 100644
 +		#arcade .ac-sel{background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:6px 10px;font-size:13px;font-weight:600;cursor:pointer}
 +		#arcade .ac-sel option{background:#222;color:#fff}
 +		#arcade .ac-score{text-align:center;padding:8px;border-radius:10px;background:rgba(0,0,0,.25);margin-bottom:8px;font-size:14px}
++		#arcade .ac-hs-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
++		#arcade .ac-hs-item{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;border-radius:9px;background:rgba(0,0,0,.22);font-size:12px}
++		#arcade .ac-hs-item b{color:#ffd54f;font-size:13px}
 +		#arcade .ac-help{font-size:12px;line-height:1.55;opacity:.85}
 +	</style>
 +	<div class="ac-wrap">
@@ -62,7 +65,7 @@ index 09207f0..c4c9cd9 100644
  	<div id="klv2D" style="width:100%; height:100%">Loading...</div>
  </div>
 diff --git a/wled00/data/index.js b/wled00/data/index.js
-index da73a0e..e838eb8 100644
+index da73a0e..89b0a50 100644
 --- a/wled00/data/index.js
 +++ b/wled00/data/index.js
 @@ -1,6 +1,7 @@
@@ -98,7 +101,7 @@ index da73a0e..e838eb8 100644
  	if (isLv && isM) toggleLiveview();
  	isNodes = !isNodes;
  	if (isNodes) loadNodes();
-@@ -1893,6 +1897,137 @@ function toggleNodes()
+@@ -1893,6 +1897,155 @@ function toggleNodes()
  	gId('buttonNodes').className = (isNodes) ? "active":"";
  }
  
@@ -172,19 +175,19 @@ index da73a0e..e838eb8 100644
 +	if (x.mode === 'snake') {
 +		h += '<div class="ac-score"><b>SNAKE</b> &mdash; Score: <b>' + x.snakeScore + '</b> &nbsp;|&nbsp; Best: <b>' + (x.snakeHigh || 0) + '</b></div>';
 +	} else if (x.mode === 'tetris') {
-+		h += '<div class="ac-score"><b>TETRIS</b> &mdash; Score: <b>' + x.tetrisScore + '</b> &nbsp;|&nbsp; Lines: <b>' + (x.tetrisLines || 0) + '</b></div>';
++		h += '<div class="ac-score"><b>TETRIS</b> &mdash; Score: <b>' + x.tetrisScore + '</b> &nbsp;|&nbsp; Best: <b>' + (x.tetrisHigh || 0) + '</b></div>';
 +	} else if (x.mode === 'pong') {
-+		h += '<div class="ac-score"><b>PONG</b> &mdash; <b>' + x.pongLeft + ' : ' + x.pongRight + '</b></div>';
++		h += '<div class="ac-score"><b>PONG</b> &mdash; <b>' + x.pongLeft + ' : ' + x.pongRight + '</b> &nbsp;|&nbsp; Best Streak: <b>' + (x.pongHigh || 0) + '</b></div>';
 +	} else if (x.mode === 'breakout') {
-+		h += '<div class="ac-score"><b>BREAKOUT</b> &mdash; Score: <b>' + x.breakoutScore + '</b> &nbsp;|&nbsp; Lives: <b>' + (x.breakoutLives || 0) + '</b></div>';
++		h += '<div class="ac-score"><b>BREAKOUT</b> &mdash; Score: <b>' + x.breakoutScore + '</b> &nbsp;|&nbsp; Best: <b>' + (x.breakoutHigh || 0) + '</b></div>';
 +	} else if (x.mode === 'frogger') {
-+		h += '<div class="ac-score"><b>FROGGER</b> &mdash; Score: <b>' + (x.froggerScore || 0) + '</b> &nbsp;|&nbsp; Lv: <b>' + (x.froggerLevel || 1) + '</b> &nbsp;|&nbsp; Lives: <b>' + (x.froggerLives || 0) + '</b></div>';
++		h += '<div class="ac-score"><b>FROGGER</b> &mdash; Score: <b>' + (x.froggerScore || 0) + '</b> &nbsp;|&nbsp; Best: <b>' + (x.froggerHigh || 0) + '</b></div>';
 +	} else if (x.mode === 'starfighter') {
-+		h += '<div class="ac-score"><b>STARFIGHTER</b> &mdash; Score: <b>' + (x.sfScore || 0) + '</b> &nbsp;|&nbsp; Wv: <b>' + (x.sfWave || 1) + '</b> &nbsp;|&nbsp; EMP: <b>' + (x.sfBombs || 0) + '</b></div>';
++		h += '<div class="ac-score"><b>STARFIGHTER</b> &mdash; Score: <b>' + (x.sfScore || 0) + '</b> &nbsp;|&nbsp; Best: <b>' + (x.sfHigh || 0) + '</b></div>';
 +	} else if (x.mode === 'geodash') {
 +		h += '<div class="ac-score"><b>GEO DASH</b> &mdash; Score: <b>' + (x.dashScore || 0) + '</b> &nbsp;|&nbsp; Lv: <b>' + (x.dashLevel || 1) + '</b> &nbsp;|&nbsp; Best: <b>' + (x.dashHigh || 0) + '</b></div>';
 +	} else if (x.mode === 'racer') {
-+		h += '<div class="ac-score"><b>BRICK RACER</b> &mdash; Score: <b>' + (x.racerScore || 0) + '</b> &nbsp;|&nbsp; Spd: <b>' + (x.racerSpeed || 1) + '</b></div>';
++		h += '<div class="ac-score"><b>BRICK RACER</b> &mdash; Score: <b>' + (x.racerScore || 0) + '</b> &nbsp;|&nbsp; Best: <b>' + (x.racerHigh || 0) + '</b></div>';
 +	}
 +
 +	h += '<div class="ac-grid">';
@@ -202,6 +205,24 @@ index da73a0e..e838eb8 100644
 +		h += '<div class="ac-row"><button class="btn ac-btn dng" onclick="xbCmd({game:\'off\'})">Exit Game (Return to WLED)</button></div>';
 +	}
 +	h += '</div>';
++
++	// Persistent High Scores Leaderboard Card (All 8 Games)
++	h += '<div class="ac-card"><div class="ac-hd"><span>High Scores</span><button class="btn ac-btn dng" style="flex:0 0 auto;padding:4px 10px!important;font-size:11px!important" onclick="if(confirm(\'Reset all high scores?\'))xbCmd({resetHighs:true})">Reset</button></div>';
++	h += '<div class="ac-hs-grid">';
++	var hs = [
++		['Snake', x.snakeHigh || 0],
++		['Tetris', x.tetrisHigh || 0],
++		['Pong Streak', x.pongHigh || 0],
++		['Breakout', x.breakoutHigh || 0],
++		['Frogger', x.froggerHigh || 0],
++		['Starfighter', x.sfHigh || 0],
++		['Geo Dash', x.dashHigh || 0],
++		['Brick Racer', x.racerHigh || 0]
++	];
++	for (var hi = 0; hi < hs.length; hi++) {
++		h += '<div class="ac-hs-item"><span>' + hs[hi][0] + '</span><b>' + hs[hi][1] + '</b></div>';
++	}
++	h += '</div></div>';
 +
 +	// Game Settings Card
 +	h += '<div class="ac-card"><div class="ac-hd"><span>Game Settings</span></div>';
