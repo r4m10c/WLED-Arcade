@@ -1,18 +1,20 @@
 # WLED-Arcade
 
-Direct **Xbox Wireless Controller (BLE HID)** + **6-in-1 8x32 Matrix Arcade** usermod running natively on **WLED v16** (ESP32 / ESP32-S3)—no PC, Raspberry Pi, or bridge script required.
+Direct **Xbox Wireless Controller (BLE HID)** + **8-in-1 8x32 Matrix Arcade** usermod running natively on **WLED v16** (ESP32 / ESP32-S3)—no PC, Raspberry Pi, or bridge script required.
 
 ## Highlights
 * **Dedicated "Arcade" Main Menu in WLED:** Native gamepad button right in WLED's top bar for BLE scanning, pairing, game launching, live scores, and game settings toggles.
 * **Native BLE Pairing (`NimBLE-Arduino`):** Scan, bond, and save your Xbox controller MAC directly from the WLED UI, with non-blocking background FreeRTOS connection and automatic ESP32-S3 Wi-Fi/BLE coexistence (`WIFI_PS_MIN_MODEM`).
 * **Full WLED Lighting Control:** Left Stick (360° Hue/Saturation), Right Stick (Brightness), LT/RT Triggers (Effect Speed/Intensity), D-Pad & Bumpers (Effects, Palettes, Presets), A/B/X/Y (Power, Warm White, Random Palette/Effect).
-* **6-in-1 8x32 Matrix Arcade (cycle anytime with View/Back button or Arcade UI):**
+* **8-in-1 8x32 Matrix Arcade (cycle anytime with View/Back button or Arcade UI):**
   * **Snake:** D-Pad/Left Stick steering, RT turbo boost, wall-wrap toggle (`X`), **6 selectable Snake Color Palettes** (`Rainbow`, `Neon Cyber`, `Inferno`, `Matrix Green`, `Ocean Ice`, or your **WLED Active Palette** via Arcade UI or `LB`/`RB`), timed **Golden Power-Ups** (random **+2 or +3** extra length & bonus points), and scrolling 5x7 `GAME OVER! SCORE:X` marquee.
   * **Tetris:** 8x32 well with ghost landing preview, wall kicks, hard drop (`X`), and horizontal/vertical flip (`LB`).
   * **Pong:** 1-Player vs. AI or **2-Player mode** (`X`) on one controller (Left Stick vs. Right Stick).
   * **Breakout:** 6 rainbow brick columns (48 bricks/wave), 3 lives, and progressive wave speeds.
   * **Frogger:** Classic 8-row horizontal crossing across 32 columns—dodge 2 highway lanes, ride 3 drifting river log currents, and claim all 4 goal lily pads to level up!
   * **Starfighter *(Original 8x32 Space Shooter)*:** Fly an 8-way neon starfighter through a parallax starfield, fire plasma lasers (`A`/`RT`) down the 32-pixel corridor against Scouts, diagonal Weavers, and 2-HP Armored Cruisers, and unleash Overdrive EMP Shockwave Bombs (`X`)!
+  * **Geo Dash:** Procedurally generated neon runner with spikes, pits, and multi-tier elevated platforms—every landing propagates a vivid **neon ripple shockwave** outward along the landed platform!
+  * **Brick Racer:** Classic handheld LCD Brick Racing game faithfully adapted to 32×8—exact 4×3 Brick Car silhouette, scrolling dashed road guardrails, 2-lane weaving across 10 speed levels, and Nitro Turbo boost (`A`/`RT`)!
 
 ## Supported Controllers
 * Xbox Series X|S Wireless Controller (Model 1914)
@@ -50,7 +52,7 @@ pio run -e esp32s3_16MB_opi_arcade
 
 | Mode | Control | Action |
 | :--- | :--- | :--- |
-| **Global** | **View / Back** | Cycle `WLED → Snake → Tetris → Pong → Breakout → Frogger → Starfighter` |
+| **Global** | **View / Back** | Cycle `WLED → Snake → Tetris → Pong → Breakout → Frogger → Starfighter → Geo Dash → Brick Racer` |
 | **WLED** | **Left Stick / Right Stick (Y)** | 360° Hue & Saturation / Brightness |
 | **WLED** | **LT / RT Triggers** | Effect Speed / Effect Intensity |
 | **WLED** | **D-Pad / LB & RB** | Cycle Effects & Palettes / Presets |
@@ -64,6 +66,8 @@ pio run -e esp32s3_16MB_opi_arcade
 | **Breakout** | **D-Pad or Left Stick** | Move Paddle (`A` Pause/Retry, `B` Exit, `Y` New Game) |
 | **Frogger** | **D-Pad or Left Stick** | Hop 1 Tile (`A` Pause/Retry, `B` Exit, `Y` New Game) |
 | **Starfighter** | **Left Stick / D-Pad** | 8-Way Flight (`A`/`RT` Fire Laser, `X` EMP Bomb, `Menu` Pause, `B` Exit, `Y` New Game) |
+| **Geo Dash** | **A / RT / Up** | Jump (hold to auto-hop, lands with platform ripple! `Menu` Pause, `B` Exit, `Y` New Game) |
+| **Brick Racer** | **Up/Down or L-Stick** | Switch Lane (Hold `A`/`RT` Nitro Turbo, `Menu` Pause, `B` Exit, `Y` New Game) |
 
 ---
 

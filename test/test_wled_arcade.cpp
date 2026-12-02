@@ -505,7 +505,9 @@ public:
     sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_BREAKOUT, "View 4 -> Breakout");
     sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_FROGGER, "View 5 -> Frogger");
     sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_STARFIGHTER, "View 6 -> Starfighter");
-    sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_WLED, "View 7 -> Back to WLED");
+    sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_GEODASH, "View 7 -> GeoDash");
+    sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_RACER, "View 8 -> BrickRacer");
+    sendViewPress(); EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_WLED, "View 9 -> Back to WLED");
 
     // Verify readFromJsonState game & option toggles
     JsonObject root;
@@ -523,6 +525,14 @@ public:
     xb["game"] = "starfighter";
     mod.readFromJsonState(root);
     EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_STARFIGHTER, "readFromJsonState switches game to Starfighter");
+
+    xb["game"] = "geodash";
+    mod.readFromJsonState(root);
+    EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_GEODASH, "readFromJsonState switches game to GeoDash");
+
+    xb["game"] = "racer";
+    mod.readFromJsonState(root);
+    EXPECT_EQ(mod.activeMode, XboxBleUsermod::MODE_RACER, "readFromJsonState switches game to BrickRacer");
 
     JsonObject st;
     mod.addToJsonState(st);
@@ -664,6 +674,117 @@ public:
     EXPECT_TRUE(mod.sfGameOver, "Losing last shield triggers Starfighter Game Over");
     mod.renderStarfighterOverlay();
   }
+
+  static void testGeoDashMechanics() {
+    XboxBleUsermod mod;
+    g_mockMillis = 12000;
+    mod.setup();
+    mod.activeMode = XboxBleUsermod::MODE_GEODASH;
+    mod.resetGeoDashGame();
+
+    EXPECT_TRUE(mod.dashOnGround, "GeoDash starts on ground");
+    EXPECT_EQ((int)mod.dashY, 6, "GeoDash starts standing at y=6 above floor row 7");
+    EXPECT_EQ(mod.dashScore, (uint16_t)0, "GeoDash starts score 0");
+
+    // Procedural generator produces diverse obstacles (platforms, spikes) over 80 cols
+    bool sawPlatform = false, sawSpike = false;
+    for (int i = 0; i < 80; i++) {
+      uint8_t sol = 0, spk = 0;
+      mod.generateNextDashCol(sol, spk);
+      if (sol & ((1u << 5) | (1u << 4) | (1u << 3))) sawPlatform = true;
+      if (spk != 0) sawSpike = true;
+    }
+    EXPECT_TRUE(sawPlatform, "Procedural level generator creates elevated platforms");
+    EXPECT_TRUE(sawSpike, "Procedural level generator creates spike obstacles");
+
+    // Jump & land onto an elevated platform (y=5) -> MUST trigger a propagating ripple!
+    mod.resetGeoDashGame();
+    for (uint8_t x = 0; x < 32; x++) {
+      mod.dashSolid[x] = (1u << 7) | (1u << 5); // Continuous platform at y=5 for controlled landing test
+      mod.dashSpike[x] = 0;
+    }
+    // Start airborne directly above platform y=5 falling down onto it
+    mod.dashY = 3.6f;
+    mod.dashVY = 0.5f;
+    mod.dashOnGround = false;
+    mod.stepGeoDashGame();
+    EXPECT_TRUE(mod.dashOnGround, "Falling player lands cleanly on elevated platform y=5");
+    EXPECT_EQ((int)mod.dashY, 4, "Player rests at y=4 on top of platform y=5");
+    EXPECT_TRUE(mod.dashRipples[0].active, "Landing on platform spawns an active ripple wave");
+    EXPECT_EQ(mod.dashRipples[0].surfaceY, (int8_t)5, "Ripple propagates on the landed platform surface row (y=5)");
+
+    // Step again -> ripple radius expands outward and propagates across the platform
+    float r0 = mod.dashRipples[0].radius;
+    mod.stepGeoDashGame();
+    EXPECT_TRUE(mod.dashRipples[0].radius > r0, "Ripple wave expands outward over subsequent ticks");
+    mod.renderGeoDashOverlay();
+
+    // Spike collision triggers Game Over
+    mod.resetGeoDashGame();
+    for (uint8_t x = 0; x < 32; x++) { mod.dashSolid[x] = (1u << 7); mod.dashSpike[x] = 0; }
+    mod.dashSpike[XboxBleUsermod::DASH_PLAYER_X] = (1u << 6);
+    mod.dashScrollAccum = 0.0f;
+    mod.dashSpeed = 0.0f;
+    mod.stepGeoDashGame();
+    EXPECT_TRUE(mod.dashGameOver, "Hitting a spike triggers GeoDash Game Over");
+
+    // Falling into a floor pit triggers Game Over
+    mod.resetGeoDashGame();
+    for (uint8_t x = 0; x < 32; x++) { mod.dashSolid[x] = 0; mod.dashSpike[x] = 0; }
+    mod.dashY = 6.2f;
+    mod.dashVY = 0.6f;
+    mod.dashOnGround = false;
+    mod.stepGeoDashGame();
+    EXPECT_TRUE(mod.dashGameOver, "Falling into a pit triggers GeoDash Game Over");
+  }
+
+  static void testBrickRacerMechanics() {
+    XboxBleUsermod mod;
+    g_mockMillis = 15000;
+    mod.setup();
+    mod.activeMode = XboxBleUsermod::MODE_RACER;
+    mod.resetBrickRacerGame();
+
+    EXPECT_EQ(mod.racerLane, (uint8_t)0, "Brick Racer starts in lane 0");
+    EXPECT_EQ(mod.racerSpeedLevel, (uint8_t)1, "Brick Racer starts at speed level 1");
+    EXPECT_TRUE(!mod.racerGameOver, "Brick Racer starts alive");
+
+    // Turbo mode halves the step interval
+    mod.racerTurbo = false;
+    uint16_t normalMs = mod.racerStepIntervalMs();
+    mod.racerTurbo = true;
+    uint16_t turboMs = mod.racerStepIntervalMs();
+    EXPECT_TRUE(turboMs < normalMs, "Holding Turbo accelerates Brick Racer step rate");
+
+    // Overtaking a rival car in the other lane awards points (+20 in turbo, +10 normal)
+    mod.racerLane = 0;
+    mod.racerCars[0] = { true, -1, 1, 0, false }; // next step x=-2 => x+3=1 < RACER_PLAYER_X(2) -> overtaken!
+    mod.stepBrickRacerGame();
+    EXPECT_EQ(mod.racerPassed, (uint16_t)1, "Overtaken car increments passed counter");
+    EXPECT_EQ(mod.racerScore, (uint16_t)20, "Turbo overtake awards +20 pts");
+
+    // Render check: player car draws 7 distinct pixels in lane 0 (y=1..3) + dashed borders on y=0 and y=7
+    mod.racerCars[0].active = false;
+    for (uint8_t i = 0; i < XboxBleUsermod::MAX_RACER_CARS; i++) mod.racerCars[i].active = false;
+    mod.racerTurbo = false;
+    mod.renderBrickRacerOverlay();
+    int carPixels = 0;
+    for (int x = 2; x <= 5; x++) {
+      for (int y = 1; y <= 3; y++) {
+        if (strip.fb[y][x] != 0) carPixels++;
+      }
+    }
+    EXPECT_EQ(carPixels, 7, "Classic 4x3 Brick Game car sprite renders exactly 7 pixels");
+
+    // Switching lanes directly into an adjacent rival car triggers immediate crash
+    mod.resetBrickRacerGame();
+    mod.racerLane = 0;
+    mod.racerCars[0] = { true, 3, 1, 0, false }; // rival directly alongside player in lane 1
+    XboxBleReport rep = {32768, 32768, 32768, 32768, 0, 0, 5, 0, 0, 0}; // D-Pad Down -> lane 1
+    mod.processBrickRacerInput(rep, 0, 0);
+    EXPECT_EQ(mod.racerLane, (uint8_t)1, "D-Pad Down switches player car to bottom lane");
+    EXPECT_TRUE(mod.racerGameOver, "Swerving into rival car triggers immediate Brick Racer crash");
+  }
 };
 
 int main() {
@@ -676,6 +797,8 @@ int main() {
   WledArcadeTestSuite::testBreakoutMechanics();
   WledArcadeTestSuite::testFroggerMechanics();
   WledArcadeTestSuite::testStarfighterMechanics();
+  WledArcadeTestSuite::testGeoDashMechanics();
+  WledArcadeTestSuite::testBrickRacerMechanics();
   WledArcadeTestSuite::testScrollingMarqueeAndFont();
   WledArcadeTestSuite::testBleSingleClientReconnectAndCoex();
   WledArcadeTestSuite::testModeCyclingAndJsonSettings();

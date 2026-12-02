@@ -1,8 +1,8 @@
 {
   "name": "wled-arcade",
   "version": "1.0.0",
-  "description": "WLED 16 Usermod for direct Xbox Wireless Controller (BLE HID) control and a 6-in-1 8x32 Matrix Arcade (Snake, Tetris, Pong, Breakout, Frogger, Starfighter).",
-  "keywords": "wled, usermod, xbox, ble, arcade, snake, tetris, pong, breakout, frogger, starfighter, esp32, matrix",
+  "description": "WLED 16 Usermod for direct Xbox Wireless Controller (BLE HID) control and an 8-in-1 8x32 Matrix Arcade (Snake, Tetris, Pong, Breakout, Frogger, Starfighter, Geo Dash, Brick Racer).",
+  "keywords": "wled, usermod, xbox, ble, arcade, snake, tetris, pong, breakout, frogger, starfighter, geodash, racer, esp32, matrix",
   "license": "MIT",
   "frameworks": "arduino",
   "platforms": "espressif32",

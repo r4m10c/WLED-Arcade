@@ -110,7 +110,7 @@ private:
 
   // =========================================================================
   // 8x32 Matrix Arcade Engine: Mode Selection
-  // (0: WLED | 1: Snake | 2: Tetris | 3: Pong | 4: Breakout | 5: Frogger | 6: Starfighter)
+  // (0: WLED | 1: Snake | 2: Tetris | 3: Pong | 4: Breakout | 5: Frogger | 6: Starfighter | 7: GeoDash | 8: BrickRacer)
   // =========================================================================
   static const uint8_t MATRIX_W = 32;
   static const uint8_t MATRIX_H = 8;
@@ -123,7 +123,9 @@ private:
     MODE_PONG        = 3,
     MODE_BREAKOUT    = 4,
     MODE_FROGGER     = 5,
-    MODE_STARFIGHTER = 6
+    MODE_STARFIGHTER = 6,
+    MODE_GEODASH     = 7,
+    MODE_RACER       = 8
   };
 
   ActiveMode activeMode = MODE_WLED;
@@ -312,6 +314,63 @@ private:
   SfEnemy  sfEnemies[MAX_SF_ENEMIES];
   SfSpark  sfSparks[MAX_SF_SPARKS];
   SfStar   sfStars[MAX_SF_STARS];
+
+  // --- 7. Geometry Dash State (Procedural 32x8 Runner + Platform Landing Ripples) ---
+  static const int8_t  DASH_PLAYER_X    = 5;
+  static const uint8_t MAX_DASH_RIPPLES = 5;
+
+  struct DashRipple {
+    bool active;
+    float originX;
+    int8_t surfaceY;
+    float radius;
+    uint8_t hue;
+  };
+
+  uint8_t dashSolid[MATRIX_W] = {0}; // Bitmask per column (bit y = solid floor/platform at row y)
+  uint8_t dashSpike[MATRIX_W] = {0}; // Bitmask per column (bit y = spike hazard at row y)
+  float dashY = 6.0f;
+  float dashVY = 0.0f;
+  bool dashOnGround = true;
+  bool dashJumpHeld = false;
+  bool dashJumpQueued = false;
+  uint8_t dashCoyoteTicks = 0;
+  float dashScrollAccum = 0.0f;
+  float dashSpeed = 0.48f;
+  uint8_t dashPattern = 0;
+  uint8_t dashPatternLeft = 0;
+  uint8_t dashSafeCols = 0;
+  uint8_t dashRippleHue = 135;
+  uint16_t dashScore = 0;
+  uint16_t dashHighScore = 0;
+  bool dashPaused = false;
+  bool dashGameOver = false;
+  uint32_t lastDashStepMs = 0;
+  DashRipple dashRipples[MAX_DASH_RIPPLES];
+
+  // --- 8. Classic Brick Racer State (Exact 4x3 LCD Brick Game Car on 32x8 2-Lane Track) ---
+  static const int8_t  RACER_PLAYER_X = 2;
+  static const uint8_t MAX_RACER_CARS = 4;
+
+  struct RacerCar {
+    bool active;
+    int8_t x;
+    uint8_t lane;  // 0 = top (y=1..3), 1 = bottom (y=4..6)
+    uint8_t colorIdx;
+    bool scored;
+  };
+
+  uint8_t racerLane = 0;
+  bool racerTurbo = false;
+  uint8_t racerScrollPhase = 0;
+  uint8_t racerSpeedLevel = 1;
+  uint16_t racerPassed = 0;
+  uint16_t racerScore = 0;
+  uint16_t racerHighScore = 0;
+  bool racerPaused = false;
+  bool racerGameOver = false;
+  uint32_t lastRacerStepMs = 0;
+  RacerCar racerCars[MAX_RACER_CARS];
 
   // =========================================================================
   // 8x32 Pixel Addressing Helpers
@@ -1611,6 +1670,450 @@ private:
     }
   }
 
+  // =========================================================================
+  // 7. Geometry Dash Game Logic (Procedural 32x8 Runner + Landing Ripples)
+  // =========================================================================
+  void spawnDashRipple(float originX, int8_t surfaceY) {
+    // Pick an inactive slot, or recycle the oldest (largest radius) ripple
+    uint8_t slot = 0;
+    float maxRad = -1.0f;
+    for (uint8_t i = 0; i < MAX_DASH_RIPPLES; i++) {
+      if (!dashRipples[i].active) {
+        slot = i;
+        break;
+      }
+      if (dashRipples[i].radius > maxRad) {
+        maxRad = dashRipples[i].radius;
+        slot = i;
+      }
+    }
+    dashRipples[slot].active = true;
+    dashRipples[slot].originX = originX;
+    dashRipples[slot].surfaceY = surfaceY;
+    dashRipples[slot].radius = 0.0f;
+    dashRipples[slot].hue = dashRippleHue;
+    dashRippleHue = (uint8_t)(dashRippleHue + 47);
+  }
+
+  void generateNextDashCol(uint8_t& outSolid, uint8_t& outSpike) {
+    outSolid = (1u << 7); // Default solid floor on row 7
+    outSpike = 0;
+
+    if (dashSafeCols > 0) {
+      dashSafeCols--;
+      return;
+    }
+
+    if (dashPatternLeft == 0) {
+      // Pick a new procedurally generated obstacle/platform chunk
+      dashPattern = (uint8_t)random(0, 6);
+      switch (dashPattern) {
+        case 0: dashPatternLeft = 1; break; // Single floor spike
+        case 1: dashPatternLeft = 5; break; // Elevated platform (y=5) over spikes
+        case 2: dashPatternLeft = 8; break; // Two-tier Neon Staircase (y=5 -> y=3)
+        case 3: dashPatternLeft = 2; break; // Pit jump (floor gap)
+        case 4: dashPatternLeft = 7; break; // Long platform (y=5) with mid-spike hop
+        default: dashPatternLeft = 6; break; // Floating double-hop platforms (y=5 then y=4)
+      }
+    }
+
+    uint8_t idx = dashPatternLeft;
+    dashPatternLeft--;
+
+    switch (dashPattern) {
+      case 0: // Single floor spike (or double at higher score)
+        outSpike = (1u << 6);
+        break;
+
+      case 1: // Platform at y=5 over floor spikes
+        outSolid = (1u << 7) | (1u << 5);
+        if (idx >= 2 && idx <= 4) outSpike = (1u << 6);
+        break;
+
+      case 2: // 2-Tier Staircase: cols 8..6 = y=5, col 5 = gap, cols 4..1 = y=3
+        if (idx >= 6) {
+          outSolid = (1u << 7) | (1u << 5);
+        } else if (idx == 5) {
+          outSolid = (1u << 7);
+          outSpike = (1u << 6);
+        } else {
+          outSolid = (1u << 7) | (1u << 3);
+        }
+        break;
+
+      case 3: // Floor Pit Gap (no floor on row 7!)
+        outSolid = 0;
+        break;
+
+      case 4: // Elevated Platform (y=5) with a spike in the middle to hop over
+        outSolid = (1u << 7) | (1u << 5);
+        if (idx == 4) outSpike = (1u << 4);
+        break;
+
+      default: // Floating platform at y=5 (3 cols), 1 col gap, platform at y=4 (2 cols)
+        if (idx >= 4) {
+          outSolid = (1u << 7) | (1u << 5);
+        } else if (idx == 3) {
+          outSolid = (1u << 7);
+        } else {
+          outSolid = (1u << 7) | (1u << 4);
+        }
+        break;
+    }
+
+    if (dashPatternLeft == 0) {
+      // Guarantee generous safe landing/run-up spacing before next procedural chunk
+      dashSafeCols = (uint8_t)random(4, 7);
+    }
+  }
+
+  void resetGeoDashGame() {
+    for (uint8_t x = 0; x < MATRIX_W; x++) {
+      dashSolid[x] = (1u << 7);
+      dashSpike[x] = 0;
+    }
+    // Pre-populate a welcome platform ahead so players see ripples immediately!
+    for (uint8_t x = 18; x <= 23; x++) {
+      dashSolid[x] |= (1u << 5);
+    }
+    dashSpike[20] = (1u << 6);
+    dashSpike[21] = (1u << 6);
+
+    dashY = 6.0f;
+    dashVY = 0.0f;
+    dashOnGround = true;
+    dashJumpHeld = false;
+    dashJumpQueued = false;
+    dashCoyoteTicks = 2;
+    dashScrollAccum = 0.0f;
+    dashSpeed = 0.48f;
+    dashPattern = 0;
+    dashPatternLeft = 0;
+    dashSafeCols = 3;
+    dashScore = 0;
+    dashPaused = false;
+    dashGameOver = false;
+    for (uint8_t i = 0; i < MAX_DASH_RIPPLES; i++) dashRipples[i].active = false;
+    lastDashStepMs = millis();
+  }
+
+  void triggerGeoDashJump() {
+    if (activeMode != MODE_GEODASH || dashPaused || dashGameOver) return;
+    if (dashOnGround || dashCoyoteTicks > 0) {
+      dashVY = -1.28f;
+      dashOnGround = false;
+      dashCoyoteTicks = 0;
+      dashJumpQueued = false;
+    } else {
+      dashJumpQueued = true; // Buffer jump slightly before landing
+    }
+  }
+
+  void stepGeoDashGame() {
+    if (activeMode != MODE_GEODASH || dashPaused || dashGameOver) return;
+
+    // 1. Scroll procedural world right-to-left
+    dashSpeed = min(0.76f, 0.48f + (dashScore * 0.0012f));
+    dashScrollAccum += dashSpeed;
+    uint8_t scrolledCols = 0;
+    while (dashScrollAccum >= 1.0f) {
+      dashScrollAccum -= 1.0f;
+      scrolledCols++;
+      for (uint8_t x = 0; x < MATRIX_W - 1; x++) {
+        dashSolid[x] = dashSolid[x + 1];
+        dashSpike[x] = dashSpike[x + 1];
+      }
+      uint8_t ns = 0, nsp = 0;
+      generateNextDashCol(ns, nsp);
+      dashSolid[MATRIX_W - 1] = ns;
+      dashSpike[MATRIX_W - 1] = nsp;
+      dashScore++;
+      if (dashScore > dashHighScore) dashHighScore = dashScore;
+    }
+
+    // 2. Advance & scroll active platform ripples
+    for (uint8_t i = 0; i < MAX_DASH_RIPPLES; i++) {
+      if (!dashRipples[i].active) continue;
+      dashRipples[i].originX -= (float)scrolledCols;
+      dashRipples[i].radius += 0.90f;
+      if (dashRipples[i].radius > 11.5f || (dashRipples[i].originX + dashRipples[i].radius) < -1.0f) {
+        dashRipples[i].active = false;
+      }
+    }
+
+    // 3. Apply buffered or held jump (classic Geometry Dash auto-hop)
+    if ((dashJumpHeld || dashJumpQueued) && (dashOnGround || dashCoyoteTicks > 0)) {
+      dashVY = -1.28f;
+      dashOnGround = false;
+      dashCoyoteTicks = 0;
+      dashJumpQueued = false;
+    }
+
+    // 4. Vertical physics & platform/floor landing detection
+    bool wasOnGround = dashOnGround;
+    float prevY = dashY;
+    dashVY += 0.25f;
+    if (dashVY > 1.35f) dashVY = 1.35f;
+    dashY += dashVY;
+    if (dashY < 0.0f) {
+      dashY = 0.0f;
+      if (dashVY < 0.0f) dashVY = 0.0f;
+    }
+
+    dashOnGround = false;
+    if (dashVY >= 0.0f) {
+      int8_t startRow = constrain((int)floor(prevY) + 1, 1, MATRIX_H - 1);
+      int8_t endRow   = constrain((int)floor(dashY) + 1, 1, MATRIX_H - 1);
+      for (int8_t r = startRow; r <= endRow; r++) {
+        if (dashSolid[DASH_PLAYER_X] & (1u << r)) {
+          // Land cleanly on top of row r (player occupies row r - 1)
+          if (dashY >= (float)(r - 1)) {
+            dashY = (float)(r - 1);
+            dashVY = 0.0f;
+            dashOnGround = true;
+            dashCoyoteTicks = 2;
+            if (!wasOnGround) {
+              // Propagate neon ripple wave across the landed platform/floor!
+              spawnDashRipple((float)DASH_PLAYER_X, r);
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    if (!dashOnGround && dashCoyoteTicks > 0) {
+      dashCoyoteTicks--;
+    }
+
+    // 5. Hazard checks: pit fall, horizontal block collision, or spike collision
+    if (dashY > 6.55f) {
+      dashGameOver = true;
+      gameOverAnimMs = millis();
+      return;
+    }
+
+    int8_t py = constrain((int)(dashY + 0.45f), 0, MATRIX_H - 1);
+    if ((dashSolid[DASH_PLAYER_X] & (1u << py)) || (dashSpike[DASH_PLAYER_X] & (1u << py))) {
+      dashGameOver = true;
+      gameOverAnimMs = millis();
+      return;
+    }
+  }
+
+  void renderGeoDashOverlay() {
+    if (dashGameOver && (millis() - gameOverAnimMs >= 1000)) {
+      renderScrollingGameOver(dashScore);
+      return;
+    }
+    clearMatrix();
+
+    // 1. Render solid floor & procedural platforms + propagating landing ripples
+    for (uint8_t x = 0; x < MATRIX_W; x++) {
+      for (uint8_t y = 0; y < MATRIX_H; y++) {
+        if (dashSolid[x] & (1u << y)) {
+          // Base color: deep indigo-blue floor (y=7), glowing teal-blue elevated platforms (y<7)
+          uint8_t br = (y == 7) ? 18 : 0;
+          uint8_t bg = (y == 7) ? 28 : 95;
+          uint8_t bb = (y == 7) ? 70 : 140;
+
+          // Blend any active ripple wave propagating along this platform/floor row
+          for (uint8_t ri = 0; ri < MAX_DASH_RIPPLES; ri++) {
+            if (!dashRipples[ri].active || dashRipples[ri].surfaceY != (int8_t)y) continue;
+            float dist = fabs((float)x - dashRipples[ri].originX);
+            float waveDelta = fabs(dist - dashRipples[ri].radius);
+            if (waveDelta < 1.6f) {
+              float falloff = max(0.0f, 1.0f - (dashRipples[ri].radius / 11.5f));
+              float crest = (1.0f - (waveDelta / 1.6f)) * falloff;
+              CRGB rc = CHSV(dashRipples[ri].hue, (waveDelta < 0.55f) ? 80 : 230, 255);
+              br = (uint8_t)min(255, (int)br + (int)(rc.r * crest));
+              bg = (uint8_t)min(255, (int)bg + (int)(rc.g * crest));
+              bb = (uint8_t)min(255, (int)bb + (int)(rc.b * crest));
+            }
+          }
+          setMatrixPixel(x, y, RGBW32(br, bg, bb, 0));
+        }
+
+        if (dashSpike[x] & (1u << y)) {
+          uint8_t spPulse = beatsin8_t(150, 175, 255);
+          setMatrixPixel(x, y, RGBW32(spPulse, 15, 30, 0));
+        }
+      }
+    }
+
+    // 2. Render Player Neon Cube + subtle jump trail
+    int8_t py = constrain((int)(dashY + 0.45f), 0, MATRIX_H - 1);
+    if (dashGameOver) {
+      bool flash = ((millis() - gameOverAnimMs) / 140) % 2 == 0;
+      uint32_t c = flash ? RGBW32(255, 30, 0, 0) : RGBW32(255, 220, 60, 0);
+      setMatrixPixel(DASH_PLAYER_X, (uint8_t)py, c);
+      if (DASH_PLAYER_X > 0) setMatrixPixel(DASH_PLAYER_X - 1, (uint8_t)py, c);
+      if (py > 0) setMatrixPixel(DASH_PLAYER_X, (uint8_t)(py - 1), c);
+    } else {
+      if (!dashOnGround && DASH_PLAYER_X > 0) {
+        setMatrixPixel(DASH_PLAYER_X - 1, (uint8_t)py, RGBW32(60, 140, 255, 0));
+      }
+      uint32_t cubeCol = dashPaused ? RGBW32(255, 180, 0, 0) : RGBW32(255, 255, 60, 0);
+      setMatrixPixel(DASH_PLAYER_X, (uint8_t)py, cubeCol);
+    }
+  }
+
+  // =========================================================================
+  // 8. Classic Brick Racer Logic (4x3 Iconic LCD Brick Car on 32x8 Highway)
+  // =========================================================================
+  void drawBrickCar(int8_t baseX, uint8_t lane, uint32_t bodyCol, uint32_t wheelCol) {
+    // Lane 0 occupies y=1..3, Lane 1 occupies y=4..6 (y=0 and y=7 are scrolling dashed borders)
+    // Exact 4x3 rotated Brick Game car silhouette facing right:
+    //   y+0: [x+0] . [x+2] .
+    //   y+1:   . [x+1][x+2][x+3]
+    //   y+2: [x+0] . [x+2] .
+    int8_t y0 = (lane == 0) ? 1 : 4;
+    static const int8_t DX[7] = { 0, 2, 1, 2, 3, 0, 2 };
+    static const int8_t DY[7] = { 0, 0, 1, 1, 1, 2, 2 };
+    static const bool IS_WHEEL[7] = { true, true, false, false, false, true, true };
+    for (uint8_t i = 0; i < 7; i++) {
+      int8_t px = baseX + DX[i];
+      int8_t py = y0 + DY[i];
+      if (px >= 0 && px < MATRIX_W && py >= 0 && py < MATRIX_H) {
+        setMatrixPixel((uint8_t)px, (uint8_t)py, IS_WHEEL[i] ? wheelCol : bodyCol);
+      }
+    }
+  }
+
+  uint16_t racerStepIntervalMs() const {
+    uint16_t base = (uint16_t)max(48, 138 - (int)((racerSpeedLevel - 1) * 10));
+    return racerTurbo ? (uint16_t)max(28, (int)(base / 2)) : base;
+  }
+
+  void resetBrickRacerGame() {
+    racerLane = 0;
+    racerTurbo = false;
+    racerScrollPhase = 0;
+    racerSpeedLevel = 1;
+    racerPassed = 0;
+    racerScore = 0;
+    racerPaused = false;
+    racerGameOver = false;
+    for (uint8_t i = 0; i < MAX_RACER_CARS; i++) racerCars[i].active = false;
+    // Place first rival car cleanly ahead on the track
+    racerCars[0].active = true;
+    racerCars[0].x = 24;
+    racerCars[0].lane = 1;
+    racerCars[0].colorIdx = 0;
+    racerCars[0].scored = false;
+    lastRacerStepMs = millis();
+  }
+
+  void spawnRacerTraffic() {
+    int8_t rightmostX = -10;
+    for (uint8_t i = 0; i < MAX_RACER_CARS; i++) {
+      if (racerCars[i].active && racerCars[i].x > rightmostX) {
+        rightmostX = racerCars[i].x;
+      }
+    }
+    // Guarantee at least 11 columns between spawns so lane-weaving is ALWAYS passable
+    if (rightmostX > 20) return;
+
+    for (uint8_t i = 0; i < MAX_RACER_CARS; i++) {
+      if (!racerCars[i].active) {
+        racerCars[i].active = true;
+        racerCars[i].x = MATRIX_W;
+        racerCars[i].lane = (uint8_t)random(0, 2);
+        racerCars[i].colorIdx = (uint8_t)random(0, 3);
+        racerCars[i].scored = false;
+        return;
+      }
+    }
+  }
+
+  bool checkBrickRacerCollision() {
+    // Player occupies x = [RACER_PLAYER_X .. RACER_PLAYER_X + 3] in racerLane
+    for (uint8_t i = 0; i < MAX_RACER_CARS; i++) {
+      if (!racerCars[i].active) continue;
+      if (racerCars[i].lane == racerLane) {
+        bool xOverlap = (racerCars[i].x <= (RACER_PLAYER_X + 3)) && ((racerCars[i].x + 3) >= RACER_PLAYER_X);
+        if (xOverlap) return true;
+      }
+    }
+    return false;
+  }
+
+  void stepBrickRacerGame() {
+    if (activeMode != MODE_RACER || racerPaused || racerGameOver) return;
+
+    racerScrollPhase = (uint8_t)((racerScrollPhase + 1) & 0x03);
+
+    for (uint8_t i = 0; i < MAX_RACER_CARS; i++) {
+      if (!racerCars[i].active) continue;
+      racerCars[i].x--;
+      // Score once the rival car passes behind the player car
+      if (!racerCars[i].scored && (racerCars[i].x + 3) < RACER_PLAYER_X) {
+        racerCars[i].scored = true;
+        racerPassed++;
+        racerScore += racerTurbo ? 20 : 10;
+        racerSpeedLevel = (uint8_t)min(10, 1 + (int)(racerPassed / 8));
+        if (racerScore > racerHighScore) racerHighScore = racerScore;
+      }
+      if (racerCars[i].x < -4) {
+        racerCars[i].active = false;
+      }
+    }
+
+    spawnRacerTraffic();
+
+    if (checkBrickRacerCollision()) {
+      racerGameOver = true;
+      gameOverAnimMs = millis();
+    }
+  }
+
+  void renderBrickRacerOverlay() {
+    if (racerGameOver && (millis() - gameOverAnimMs >= 1100)) {
+      renderScrollingGameOver(racerScore);
+      return;
+    }
+    clearMatrix();
+
+    // 1. Classic Brick Game scrolling dashed guardrails along y=0 and y=7 (3 ON, 1 OFF)
+    for (uint8_t x = 0; x < MATRIX_W; x++) {
+      if (((x + racerScrollPhase) & 0x03) != 0) {
+        uint32_t borderCol = racerTurbo ? RGBW32(255, 220, 40, 0) : RGBW32(115, 130, 155, 0);
+        setMatrixPixel(x, 0, borderCol);
+        setMatrixPixel(x, 7, borderCol);
+      }
+    }
+
+    // 2. Rival 4x3 Brick Traffic Cars
+    static const uint32_t RIVAL_BODY[3]  = { RGBW32(255, 30, 35, 0),  RGBW32(255, 145, 0, 0), RGBW32(210, 40, 255, 0) };
+    static const uint32_t RIVAL_WHEEL[3] = { RGBW32(200, 15, 15, 0),  RGBW32(210, 95, 0, 0),  RGBW32(145, 20, 210, 0) };
+    for (uint8_t i = 0; i < MAX_RACER_CARS; i++) {
+      if (!racerCars[i].active) continue;
+      uint8_t ci = racerCars[i].colorIdx % 3;
+      drawBrickCar(racerCars[i].x, racerCars[i].lane, RIVAL_BODY[ci], RIVAL_WHEEL[ci]);
+    }
+
+    // 3. Player 4x3 Brick Race Car (Electric Cyan/White + Nitro exhaust when Turbo held)
+    if (racerGameOver) {
+      bool flash = ((millis() - gameOverAnimMs) / 140) % 2 == 0;
+      uint32_t boom = flash ? RGBW32(255, 20, 0, 0) : RGBW32(255, 230, 40, 0);
+      int8_t y0 = (racerLane == 0) ? 1 : 4;
+      setMatrixPixel(RACER_PLAYER_X + 1, (uint8_t)y0, boom);
+      setMatrixPixel(RACER_PLAYER_X + 3, (uint8_t)y0, boom);
+      setMatrixPixel(RACER_PLAYER_X + 2, (uint8_t)(y0 + 1), RGBW32(255, 255, 255, 0));
+      setMatrixPixel(RACER_PLAYER_X + 1, (uint8_t)(y0 + 2), boom);
+      setMatrixPixel(RACER_PLAYER_X + 3, (uint8_t)(y0 + 2), boom);
+    } else {
+      uint32_t pBody  = racerPaused ? RGBW32(255, 180, 0, 0) : RGBW32(210, 255, 255, 0);
+      uint32_t pWheel = racerTurbo  ? RGBW32(255, 215, 0, 0) : RGBW32(0, 185, 255, 0);
+      drawBrickCar(RACER_PLAYER_X, racerLane, pBody, pWheel);
+      if (racerTurbo && !racerPaused) {
+        int8_t midY = (racerLane == 0) ? 2 : 5;
+        uint8_t flame = beatsin8_t(240, 120, 255);
+        setMatrixPixel(RACER_PLAYER_X - 1, (uint8_t)midY, RGBW32(255, flame, 20, 0));
+      }
+    }
+  }
+
   // --- BLE Callbacks ---
   class ClientCallbacks : public NimBLEClientCallbacks {
     void onConnect(NimBLEClient* client) override {
@@ -2121,6 +2624,71 @@ private:
     }
   }
 
+  void processGeoDashInput(const XboxBleReport& rep, uint8_t pressedLo, uint8_t pressedHi) {
+    if (pressedHi & 0x08) {
+      if (dashGameOver) resetGeoDashGame();
+      else dashPaused = !dashPaused;
+    }
+    if (dashGameOver && (pressedLo & 0x01)) {
+      resetGeoDashGame();
+      return;
+    }
+    if (pressedLo & 0x02) {
+      activeMode = MODE_WLED;
+      strip.trigger();
+      return;
+    }
+    if (pressedLo & 0x10) {
+      resetGeoDashGame();
+      return;
+    }
+
+    int32_t ldy = (int32_t)rep.ly - 32768;
+    bool jumpNow = ((rep.buttonsLo & 0x01) != 0) || (rep.rt > 120) || (rep.dpad == 1) || (ldy < -(int32_t)deadzone);
+    bool jumpEdge = ((pressedLo & 0x01) != 0) || (rep.dpad == 1 && prevReport.dpad != 1);
+    dashJumpHeld = jumpNow;
+    if (jumpEdge) {
+      triggerGeoDashJump();
+    }
+  }
+
+  void processBrickRacerInput(const XboxBleReport& rep, uint8_t pressedLo, uint8_t pressedHi) {
+    if (pressedHi & 0x08) {
+      if (racerGameOver) resetBrickRacerGame();
+      else racerPaused = !racerPaused;
+    }
+    if (racerGameOver && (pressedLo & 0x01)) {
+      resetBrickRacerGame();
+      return;
+    }
+    if (pressedLo & 0x02) {
+      activeMode = MODE_WLED;
+      strip.trigger();
+      return;
+    }
+    if (pressedLo & 0x10) {
+      resetBrickRacerGame();
+      return;
+    }
+
+    racerTurbo = ((rep.buttonsLo & 0x01) != 0) || (rep.rt > 120);
+
+    if (!racerPaused && !racerGameOver) {
+      uint8_t prevLane = racerLane;
+      int32_t ldx = (int32_t)rep.lx - 32768;
+      int32_t ldy = (int32_t)rep.ly - 32768;
+      if (rep.dpad == 1 || rep.dpad == 7 || ldy < -(int32_t)deadzone || ldx < -(int32_t)deadzone) {
+        racerLane = 0;
+      } else if (rep.dpad == 5 || rep.dpad == 3 || ldy > (int32_t)deadzone || ldx > (int32_t)deadzone) {
+        racerLane = 1;
+      }
+      if (racerLane != prevLane && checkBrickRacerCollision()) {
+        racerGameOver = true;
+        gameOverAnimMs = millis();
+      }
+    }
+  }
+
   void processControllerReport() {
     XboxBleReport rep = latestReport;
     hasNewReport = false;
@@ -2129,7 +2697,7 @@ private:
     uint8_t pressedLo = rep.buttonsLo & ~prevReport.buttonsLo;
     uint8_t pressedHi = rep.buttonsHi & ~prevReport.buttonsHi;
 
-    // View / Back Button (Hi Bit 2): Cycle Modes -> WLED -> Snake -> Tetris -> Pong -> Breakout -> Frogger -> Starfighter -> WLED
+    // View / Back Button (Hi Bit 2): Cycle Modes -> WLED -> Snake -> Tetris -> Pong -> Breakout -> Frogger -> Starfighter -> GeoDash -> BrickRacer -> WLED
     if (pressedHi & 0x04) {
       if (activeMode == MODE_WLED) {
         activeMode = MODE_SNAKE;
@@ -2155,6 +2723,14 @@ private:
         activeMode = MODE_STARFIGHTER;
         if (bri == 0) bri = 128;
         resetStarfighterGame();
+      } else if (activeMode == MODE_STARFIGHTER) {
+        activeMode = MODE_GEODASH;
+        if (bri == 0) bri = 128;
+        resetGeoDashGame();
+      } else if (activeMode == MODE_GEODASH) {
+        activeMode = MODE_RACER;
+        if (bri == 0) bri = 128;
+        resetBrickRacerGame();
       } else {
         activeMode = MODE_WLED;
       }
@@ -2190,6 +2766,16 @@ private:
     }
     if (activeMode == MODE_STARFIGHTER) {
       processStarfighterInput(rep, pressedLo, pressedHi);
+      prevReport = rep;
+      return;
+    }
+    if (activeMode == MODE_GEODASH) {
+      processGeoDashInput(rep, pressedLo, pressedHi);
+      prevReport = rep;
+      return;
+    }
+    if (activeMode == MODE_RACER) {
+      processBrickRacerInput(rep, pressedLo, pressedHi);
       prevReport = rep;
       return;
     }
@@ -2308,6 +2894,8 @@ public:
     resetBreakoutGame();
     resetFroggerGame();
     resetStarfighterGame();
+    resetGeoDashGame();
+    resetBrickRacerGame();
   }
 
   void loop() override {
@@ -2434,6 +3022,18 @@ public:
         stepStarfighterGame();
       }
       strip.trigger();
+    } else if (activeMode == MODE_GEODASH) {
+      if (!dashPaused && !dashGameOver && (now - lastDashStepMs >= 50)) {
+        lastDashStepMs = now;
+        stepGeoDashGame();
+      }
+      strip.trigger();
+    } else if (activeMode == MODE_RACER) {
+      if (!racerPaused && !racerGameOver && (now - lastRacerStepMs >= racerStepIntervalMs())) {
+        lastRacerStepMs = now;
+        stepBrickRacerGame();
+      }
+      strip.trigger();
     }
 
     if (!connected && !isScanning && !isConnecting && ((autoConnectSaved && targetMac.length() > 0) || autoConnectAny)) {
@@ -2452,6 +3052,8 @@ public:
       case MODE_BREAKOUT:    renderBreakoutOverlay();    break;
       case MODE_FROGGER:     renderFroggerOverlay();     break;
       case MODE_STARFIGHTER: renderStarfighterOverlay(); break;
+      case MODE_GEODASH:     renderGeoDashOverlay();     break;
+      case MODE_RACER:       renderBrickRacerOverlay();  break;
       default: break;
     }
   }
@@ -2488,8 +3090,8 @@ public:
     xbox["mac"] = connectedMac;
     xbox["targetMac"] = targetMac;
     xbox["battery"] = batteryLevel;
-    const char* modeNames[7] = {"wled", "snake", "tetris", "pong", "breakout", "frogger", "starfighter"};
-    xbox["mode"] = (activeMode < 7) ? modeNames[activeMode] : "wled";
+    const char* modeNames[9] = {"wled", "snake", "tetris", "pong", "breakout", "frogger", "starfighter", "geodash", "racer"};
+    xbox["mode"] = (activeMode < 9) ? modeNames[activeMode] : "wled";
     xbox["snakeScore"] = snakeScore;
     xbox["snakeHigh"] = snakeHighScore;
     xbox["tetrisScore"] = tetrisScore;
@@ -2509,6 +3111,11 @@ public:
     xbox["sfWave"] = sfWave;
     xbox["sfBombs"] = sfBombs;
     xbox["sfHigh"] = sfHighScore;
+    xbox["dashScore"] = dashScore;
+    xbox["dashHigh"] = dashHighScore;
+    xbox["racerScore"] = racerScore;
+    xbox["racerSpeed"] = racerSpeedLevel;
+    xbox["racerHigh"] = racerHighScore;
     xbox["wallWrap"] = snakeWallWrap;
     xbox["snakePal"] = snakePalette;
     xbox["tetrisVert"] = tetrisVerticalHold;
@@ -2591,6 +3198,14 @@ public:
         activeMode = MODE_STARFIGHTER;
         if (bri == 0) bri = 128;
         resetStarfighterGame();
+      } else if (g.equalsIgnoreCase("geodash")) {
+        activeMode = MODE_GEODASH;
+        if (bri == 0) bri = 128;
+        resetGeoDashGame();
+      } else if (g.equalsIgnoreCase("racer")) {
+        activeMode = MODE_RACER;
+        if (bri == 0) bri = 128;
+        resetBrickRacerGame();
       } else {
         activeMode = MODE_WLED;
       }

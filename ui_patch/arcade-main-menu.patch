@@ -62,7 +62,7 @@ index 09207f0..c4c9cd9 100644
  	<div id="klv2D" style="width:100%; height:100%">Loading...</div>
  </div>
 diff --git a/wled00/data/index.js b/wled00/data/index.js
-index da73a0e..8af9695 100644
+index da73a0e..98824a1 100644
 --- a/wled00/data/index.js
 +++ b/wled00/data/index.js
 @@ -1,6 +1,7 @@
@@ -98,7 +98,7 @@ index da73a0e..8af9695 100644
  	if (isLv && isM) toggleLiveview();
  	isNodes = !isNodes;
  	if (isNodes) loadNodes();
-@@ -1893,6 +1897,129 @@ function toggleNodes()
+@@ -1893,6 +1897,137 @@ function toggleNodes()
  	gId('buttonNodes').className = (isNodes) ? "active":"";
  }
  
@@ -181,6 +181,10 @@ index da73a0e..8af9695 100644
 +		h += '<div class="ac-score"><b>FROGGER</b> &mdash; Score: <b>' + (x.froggerScore || 0) + '</b> &nbsp;|&nbsp; Lv: <b>' + (x.froggerLevel || 1) + '</b> &nbsp;|&nbsp; Lives: <b>' + (x.froggerLives || 0) + '</b></div>';
 +	} else if (x.mode === 'starfighter') {
 +		h += '<div class="ac-score"><b>STARFIGHTER</b> &mdash; Score: <b>' + (x.sfScore || 0) + '</b> &nbsp;|&nbsp; Wv: <b>' + (x.sfWave || 1) + '</b> &nbsp;|&nbsp; EMP: <b>' + (x.sfBombs || 0) + '</b></div>';
++	} else if (x.mode === 'geodash') {
++		h += '<div class="ac-score"><b>GEO DASH</b> &mdash; Score: <b>' + (x.dashScore || 0) + '</b> &nbsp;|&nbsp; Best: <b>' + (x.dashHigh || 0) + '</b></div>';
++	} else if (x.mode === 'racer') {
++		h += '<div class="ac-score"><b>BRICK RACER</b> &mdash; Score: <b>' + (x.racerScore || 0) + '</b> &nbsp;|&nbsp; Spd: <b>' + (x.racerSpeed || 1) + '</b></div>';
 +	}
 +
 +	h += '<div class="ac-grid">';
@@ -190,6 +194,8 @@ index da73a0e..8af9695 100644
 +	h += '<button class="btn ac-btn' + (x.mode === 'breakout' ? ' act' : '') + '" onclick="xbCmd({game:\'breakout\'})">Breakout</button>';
 +	h += '<button class="btn ac-btn' + (x.mode === 'frogger' ? ' act' : '') + '" onclick="xbCmd({game:\'frogger\'})">Frogger</button>';
 +	h += '<button class="btn ac-btn' + (x.mode === 'starfighter' ? ' act' : '') + '" onclick="xbCmd({game:\'starfighter\'})">Starfighter</button>';
++	h += '<button class="btn ac-btn' + (x.mode === 'geodash' ? ' act' : '') + '" onclick="xbCmd({game:\'geodash\'})">Geo Dash</button>';
++	h += '<button class="btn ac-btn' + (x.mode === 'racer' ? ' act' : '') + '" onclick="xbCmd({game:\'racer\'})">Brick Racer</button>';
 +	h += '</div>';
 +
 +	if (x.mode !== 'wled') {
@@ -213,13 +219,15 @@ index da73a0e..8af9695 100644
 +
 +	// Quick Controls Guide
 +	h += '<div class="ac-card"><div class="ac-hd"><span>Xbox Controls</span></div><div class="ac-help">';
-+	h += '<b>View / Back:</b> Cycle WLED &rarr; Snake &rarr; Tetris &rarr; Pong &rarr; Breakout &rarr; Frogger &rarr; Starfighter<br>';
++	h += '<b>View / Back:</b> Cycle WLED &rarr; Snake &rarr; Tetris &rarr; Pong &rarr; Breakout &rarr; Frogger &rarr; Starfighter &rarr; Geo Dash &rarr; Brick Racer<br>';
 +	h += '<b>WLED:</b> L-Stick Color • R-Stick Bri • LT/RT Speed/Int • D-Pad FX/Pal<br>';
 +	h += '<b>Snake:</b> D-Pad/L-Stick Steer • RT Boost • LB/RB Palette • A Pause/Retry • B Exit<br>';
 +	h += '<b>Tetris:</b> A/B Rotate • X Hard Drop • LB Flip • RB Exit<br>';
 +	h += '<b>Pong / Breakout:</b> L-Stick Paddle • X 2P Pong • A Pause/Retry • B Exit<br>';
 +	h += '<b>Frogger:</b> D-Pad/L-Stick Hop • A Pause/Retry • Y Reset • B Exit<br>';
-+	h += '<b>Starfighter:</b> L-Stick/D-Pad Fly • A/RT Fire • X EMP Bomb • Menu Pause • B Exit';
++	h += '<b>Starfighter:</b> L-Stick/D-Pad Fly • A/RT Fire • X EMP Bomb • Menu Pause • B Exit<br>';
++	h += '<b>Geo Dash:</b> A/RT/Up Jump (hold to auto-hop) • Menu Pause • Y Reset • B Exit<br>';
++	h += '<b>Brick Racer:</b> Up/Down Switch Lane • Hold A/RT Nitro • Menu Pause • B Exit';
 +	h += '</div></div>';
 +
 +	el.innerHTML = h;
