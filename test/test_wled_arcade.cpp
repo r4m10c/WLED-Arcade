@@ -218,6 +218,43 @@ public:
     }
     mod.stepSnakeGame();
     EXPECT_EQ(mod.snakeLen, XboxBleUsermod::MAX_SNAKE_LEN, "Snake length safely clamps at MAX_SNAKE_LEN");
+
+    // Snake color palette tests: all 6 palettes render non-zero colors & cycle via LB/RB + JSON/Config
+    mod.resetSnakeGame();
+    for (uint8_t p = 0; p < XboxBleUsermod::SNAKE_PAL_COUNT; p++) {
+      mod.snakePalette = p;
+      uint32_t headCol = mod.getSnakeSegmentColor(0);
+      uint32_t bodyCol = mod.getSnakeSegmentColor(2);
+      EXPECT_TRUE(headCol != 0, "Snake head color is non-zero for every palette");
+      EXPECT_TRUE(bodyCol != 0, "Snake body color is non-zero for every palette");
+    }
+
+    // LB/RB controller cycling wraps cleanly in both directions
+    XboxBleReport rep = {32768, 32768, 32768, 32768, 0, 0, 0, 0, 0, 0};
+    mod.snakePalette = XboxBleUsermod::SNAKE_PAL_RAINBOW;
+    mod.processSnakeInput(rep, 0x80, 0); // RB -> next (1)
+    EXPECT_EQ(mod.snakePalette, (uint8_t)XboxBleUsermod::SNAKE_PAL_NEON, "RB advances Snake palette to Neon");
+    mod.processSnakeInput(rep, 0x40, 0); // LB -> prev (0)
+    EXPECT_EQ(mod.snakePalette, (uint8_t)XboxBleUsermod::SNAKE_PAL_RAINBOW, "LB steps Snake palette back to Rainbow");
+    mod.processSnakeInput(rep, 0x40, 0); // LB wraps around to WLED (5)
+    EXPECT_EQ(mod.snakePalette, (uint8_t)XboxBleUsermod::SNAKE_PAL_WLED, "LB wraps from 0 to last Snake palette");
+
+    // JSON API selection & out-of-range guard + config persistence
+    JsonObject root;
+    JsonObject xb = root.createNestedObject("xbox");
+    xb["snakePal"] = (int)XboxBleUsermod::SNAKE_PAL_INFERNO;
+    mod.readFromJsonState(root);
+    EXPECT_EQ(mod.snakePalette, (uint8_t)XboxBleUsermod::SNAKE_PAL_INFERNO, "JSON snakePal selects Inferno");
+
+    xb["snakePal"] = 99; // invalid out-of-range value must be ignored
+    mod.readFromJsonState(root);
+    EXPECT_EQ(mod.snakePalette, (uint8_t)XboxBleUsermod::SNAKE_PAL_INFERNO, "Out-of-range snakePal is ignored");
+
+    JsonObject cfgRoot;
+    mod.addToConfig(cfgRoot);
+    mod.snakePalette = XboxBleUsermod::SNAKE_PAL_RAINBOW;
+    mod.readFromConfig(cfgRoot);
+    EXPECT_EQ(mod.snakePalette, (uint8_t)XboxBleUsermod::SNAKE_PAL_INFERNO, "Snake palette round-trips through WLED config");
   }
 
   static void testTetrisMechanics() {

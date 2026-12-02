@@ -141,9 +141,20 @@ private:
     int8_t y;
   };
 
+  enum SnakePalette : uint8_t {
+    SNAKE_PAL_RAINBOW = 0,
+    SNAKE_PAL_NEON    = 1,
+    SNAKE_PAL_INFERNO = 2,
+    SNAKE_PAL_MATRIX  = 3,
+    SNAKE_PAL_OCEAN   = 4,
+    SNAKE_PAL_WLED    = 5,
+    SNAKE_PAL_COUNT   = 6
+  };
+
   bool snakePaused = false;
   bool snakeGameOver = false;
   bool snakeWallWrap = true;
+  uint8_t snakePalette = SNAKE_PAL_RAINBOW;
 
   Point2D snakeBody[MAX_SNAKE_LEN];
   uint16_t snakeLen = 3;
@@ -523,6 +534,56 @@ private:
     }
   }
 
+  uint32_t getSnakeSegmentColor(uint16_t segIdx) {
+    if (segIdx == 0 && snakePaused) {
+      return RGBW32(255, 180, 0, 0);
+    }
+
+    switch (snakePalette) {
+      case SNAKE_PAL_NEON: {
+        if (segIdx == 0) return RGBW32(255, 225, 255, 0);
+        // Smooth synthwave oscillation between hot magenta (210) and electric cyan (135)
+        uint8_t phase = (uint8_t)((segIdx * 7) % 150);
+        uint8_t dist = (phase < 75) ? phase : (150 - phase);
+        uint8_t hue = (uint8_t)(210 - dist);
+        CRGB c = CHSV(hue, 255, 220);
+        return RGBW32(c.r, c.g, c.b, 0);
+      }
+      case SNAKE_PAL_INFERNO: {
+        if (segIdx == 0) return RGBW32(255, 250, 170, 0);
+        uint8_t drop = (uint8_t)min((uint16_t)38, (uint16_t)(segIdx * 2));
+        uint8_t hue = (uint8_t)(38 - drop);
+        uint8_t val = (uint8_t)max(100, 235 - (int)(segIdx * 3));
+        CRGB c = CHSV(hue, 255, val);
+        return RGBW32(c.r, c.g, c.b, 0);
+      }
+      case SNAKE_PAL_MATRIX: {
+        if (segIdx == 0) return RGBW32(190, 255, 200, 0);
+        uint8_t g = (uint8_t)max(60, 235 - (int)(segIdx * 6));
+        uint8_t b = (uint8_t)max(0, 45 - (int)(segIdx * 3));
+        return RGBW32(0, g, b, 0);
+      }
+      case SNAKE_PAL_OCEAN: {
+        if (segIdx == 0) return RGBW32(220, 248, 255, 0);
+        uint8_t hue = (uint8_t)(128 + min((uint16_t)44, (uint16_t)(segIdx * 2)));
+        uint8_t val = (uint8_t)max(110, 230 - (int)(segIdx * 2));
+        CRGB c = CHSV(hue, 240, val);
+        return RGBW32(c.r, c.g, c.b, 0);
+      }
+      case SNAKE_PAL_WLED: {
+        if (segIdx == 0) return RGBW32(255, 255, 255, 0);
+        return strip.getMainSegment().color_from_palette((uint16_t)((segIdx * 12) & 0xFF), false, false, 0, 220);
+      }
+      case SNAKE_PAL_RAINBOW:
+      default: {
+        if (segIdx == 0) return RGBW32(220, 255, 255, 0);
+        uint8_t hue = (uint8_t)(96 + (segIdx * 5));
+        CRGB c = CHSV(hue, 240, 210);
+        return RGBW32(c.r, c.g, c.b, 0);
+      }
+    }
+  }
+
   void renderSnakeOverlay() {
     clearMatrix();
 
@@ -561,14 +622,7 @@ private:
     }
 
     for (int16_t i = snakeLen - 1; i >= 0; i--) {
-      if (i == 0) {
-        uint32_t headCol = snakePaused ? RGBW32(255, 180, 0, 0) : RGBW32(220, 255, 255, 0);
-        setMatrixPixel(snakeBody[0].x, snakeBody[0].y, headCol);
-      } else {
-        uint8_t hue = (uint8_t)(96 + (i * 4));
-        CRGB c = CHSV(hue, 240, 200);
-        setMatrixPixel(snakeBody[i].x, snakeBody[i].y, RGBW32(c.r, c.g, c.b, 0));
-      }
+      setMatrixPixel(snakeBody[i].x, snakeBody[i].y, getSnakeSegmentColor((uint16_t)i));
     }
   }
 
@@ -1231,6 +1285,14 @@ private:
     }
     if (pressedLo & 0x08) snakeWallWrap = !snakeWallWrap;
     if (pressedLo & 0x10) resetSnakeGame();
+    if (pressedLo & 0x40) { // LB: Previous Snake color palette
+      snakePalette = (snakePalette + SNAKE_PAL_COUNT - 1) % SNAKE_PAL_COUNT;
+      configNeedsWrite = true;
+    }
+    if (pressedLo & 0x80) { // RB: Next Snake color palette
+      snakePalette = (snakePalette + 1) % SNAKE_PAL_COUNT;
+      configNeedsWrite = true;
+    }
     if (pressedHi & 0x08) snakePaused = !snakePaused;
 
     switch (rep.dpad) {
@@ -1744,6 +1806,7 @@ public:
     xbox["breakoutLives"] = breakoutLives;
     xbox["breakoutHigh"] = breakoutHighScore;
     xbox["wallWrap"] = snakeWallWrap;
+    xbox["snakePal"] = snakePalette;
     xbox["tetrisVert"] = tetrisVerticalHold;
     xbox["pong2p"] = pongTwoPlayer;
 
@@ -1781,6 +1844,13 @@ public:
     if (xbox.containsKey("wallWrap")) {
       snakeWallWrap = xbox["wallWrap"].as<bool>();
       configNeedsWrite = true;
+    }
+    if (xbox.containsKey("snakePal")) {
+      int palVal = xbox["snakePal"].as<int>();
+      if (palVal >= 0 && palVal < SNAKE_PAL_COUNT) {
+        snakePalette = (uint8_t)palVal;
+        configNeedsWrite = true;
+      }
     }
     if (xbox.containsKey("tetrisVert")) {
       tetrisVerticalHold = xbox["tetrisVert"].as<bool>();
@@ -1825,6 +1895,7 @@ public:
     top["deadzone"] = deadzone;
     top["snakeSpeedMs"] = baseSnakeIntervalMs;
     top["snakeWallWrap"] = snakeWallWrap;
+    top["snakePalette"] = snakePalette;
     top["tetrisVerticalHold"] = tetrisVerticalHold;
     top["pongTwoPlayer"] = pongTwoPlayer;
     top["serpentine8x32"] = customSerpentine;
@@ -1843,6 +1914,8 @@ public:
     getJsonValue(top["deadzone"], deadzone);
     getJsonValue(top["snakeSpeedMs"], baseSnakeIntervalMs);
     getJsonValue(top["snakeWallWrap"], snakeWallWrap);
+    getJsonValue(top["snakePalette"], snakePalette);
+    if (snakePalette >= SNAKE_PAL_COUNT) snakePalette = SNAKE_PAL_RAINBOW;
     getJsonValue(top["tetrisVerticalHold"], tetrisVerticalHold);
     getJsonValue(top["pongTwoPlayer"], pongTwoPlayer);
     getJsonValue(top["serpentine8x32"], customSerpentine);

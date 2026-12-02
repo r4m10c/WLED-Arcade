@@ -7,7 +7,7 @@ Direct **Xbox Wireless Controller (BLE HID)** + **4-in-1 8x32 Matrix Arcade** us
 * **Native BLE Pairing (`NimBLE-Arduino`):** Scan, bond, and save your Xbox controller MAC directly from the WLED UI, with non-blocking background FreeRTOS connection and automatic ESP32-S3 Wi-Fi/BLE coexistence (`WIFI_PS_MIN_MODEM`).
 * **Full WLED Lighting Control:** Left Stick (360° Hue/Saturation), Right Stick (Brightness), LT/RT Triggers (Effect Speed/Intensity), D-Pad & Bumpers (Effects, Palettes, Presets), A/B/X/Y (Power, Warm White, Random Palette/Effect).
 * **4-in-1 8x32 Matrix Arcade (cycle anytime with View/Back button or Arcade UI):**
-  * **Snake:** D-Pad/Left Stick steering, RT turbo boost, wall-wrap toggle (`X`), timed **Golden Power-Ups** (random **+2 or +3** extra length & bonus points), and scrolling 5x7 `GAME OVER! SCORE:X` marquee.
+  * **Snake:** D-Pad/Left Stick steering, RT turbo boost, wall-wrap toggle (`X`), **6 selectable Snake Color Palettes** (`Rainbow`, `Neon Cyber`, `Inferno`, `Matrix Green`, `Ocean Ice`, or your **WLED Active Palette** via Arcade UI or `LB`/`RB`), timed **Golden Power-Ups** (random **+2 or +3** extra length & bonus points), and scrolling 5x7 `GAME OVER! SCORE:X` marquee.
   * **Tetris:** 8x32 well with ghost landing preview, wall kicks, hard drop (`X`), and horizontal/vertical flip (`LB`).
   * **Pong:** 1-Player vs. AI or **2-Player mode** (`X`) on one controller (Left Stick vs. Right Stick).
   * **Breakout:** 6 rainbow brick columns (48 bricks/wave), 3 lives, and progressive wave speeds.
@@ -55,6 +55,7 @@ pio run -e esp32s3_16MB_opi_arcade
 | **WLED** | **A / B / X / Y** | Power / Warm White / Random Palette / Random Effect |
 | **Snake** | **D-Pad or Left Stick / RT** | Steer / Turbo Boost |
 | **Snake** | **A / B / X / Y** | Pause or Retry / Exit / Toggle Wall Wrap / New Game |
+| **Snake** | **LB / RB** | Cycle Snake Color Palette (Rainbow, Neon, Inferno, Matrix, Ocean, WLED Active) |
 | **Tetris** | **A / B / X** | Rotate CW / Rotate CCW / Instant Hard Drop |
 | **Tetris** | **LB / RB / Y** | Flip Horizontal↔Vertical / Exit / New Game |
 | **Pong** | **Left Stick / Right Stick (2P)** | Left Paddle / Right Paddle (`X` toggles 1P vs AI / 2P) |

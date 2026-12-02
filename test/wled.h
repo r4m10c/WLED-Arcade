@@ -251,6 +251,9 @@ struct Segment {
   Segment& setMode(uint8_t m) { mode = m; return *this; }
   Segment& setPalette(uint8_t p) { palette = p; return *this; }
   Segment& setColor(uint8_t slot, uint32_t c) { if (slot < 3) colors[slot] = c; return *this; }
+  uint32_t color_from_palette(uint16_t idx, bool, bool, uint8_t, uint8_t pbri = 255) const {
+    return RGBW32((uint8_t)((idx + 40) & 0xFF), (uint8_t)(pbri / 2), (uint8_t)(255 - (idx & 0xFF)), 0);
+  }
 };
 
 struct MockStrip {
