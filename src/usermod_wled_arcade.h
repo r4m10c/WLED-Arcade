@@ -1802,7 +1802,7 @@ private:
   void triggerGeoDashJump() {
     if (activeMode != MODE_GEODASH || dashPaused || dashGameOver) return;
     if (dashOnGround || dashCoyoteTicks > 0) {
-      dashVY = -1.28f;
+      dashVY = -1.15f;
       dashOnGround = false;
       dashCoyoteTicks = 0;
       dashJumpQueued = false;
@@ -1834,28 +1834,29 @@ private:
       if (dashScore > dashHighScore) dashHighScore = dashScore;
     }
 
-    // 2. Advance & scroll active full-screen landing ripples
+    // 2. Advance & scroll active platform ripples
     for (uint8_t i = 0; i < MAX_DASH_RIPPLES; i++) {
       if (!dashRipples[i].active) continue;
       dashRipples[i].originX -= (float)scrolledCols;
-      dashRipples[i].radius += 1.05f;
-      if (dashRipples[i].radius > 20.0f || (dashRipples[i].originX + dashRipples[i].radius) < -2.0f) {
+      dashRipples[i].radius += 0.90f;
+      if (dashRipples[i].radius > 11.5f || (dashRipples[i].originX + dashRipples[i].radius) < -1.0f) {
         dashRipples[i].active = false;
       }
     }
 
-    // 3. Apply buffered or held jump (classic Geometry Dash auto-hop)
+    // 3. Apply buffered or held jump (tap = short hop, long press = high jump)
     if ((dashJumpHeld || dashJumpQueued) && (dashOnGround || dashCoyoteTicks > 0)) {
-      dashVY = -1.28f;
+      dashVY = -1.15f;
       dashOnGround = false;
       dashCoyoteTicks = 0;
       dashJumpQueued = false;
     }
 
-    // 4. Vertical physics & platform/floor landing detection
+    // 4. Variable-height vertical physics & platform/floor landing detection
     bool wasOnGround = dashOnGround;
     float prevY = dashY;
-    dashVY += 0.25f;
+    float gravity = (dashVY < 0.0f) ? (dashJumpHeld ? 0.15f : 0.34f) : 0.26f;
+    dashVY += gravity;
     if (dashVY > 1.35f) dashVY = 1.35f;
     dashY += dashVY;
     if (dashY < 0.0f) {
@@ -1924,7 +1925,7 @@ private:
     uint8_t bgG = LEVEL_BG[themeIdx][1];
     uint8_t bgB = LEVEL_BG[themeIdx][2];
 
-    // 1. Render level-colored background, floor/platforms, and FULL-SCREEN radial landing ripples
+    // 1. Render level-colored background, floor/platforms, and platform-only landing ripples
     for (uint8_t x = 0; x < MATRIX_W; x++) {
       for (uint8_t y = 0; y < MATRIX_H; y++) {
         uint8_t pr = bgR;
@@ -1943,24 +1944,20 @@ private:
             pg = 125;
             pb = 175;
           }
-        }
 
-        // Propagate 2D circular landing ripple across the ENTIRE 32x8 screen
-        for (uint8_t ri = 0; ri < MAX_DASH_RIPPLES; ri++) {
-          if (!dashRipples[ri].active) continue;
-          float dx = (float)x - dashRipples[ri].originX;
-          float dy = (float)y - (float)dashRipples[ri].surfaceY;
-          float dist = sqrtf(dx * dx + dy * dy);
-          float waveDelta = fabs(dist - dashRipples[ri].radius);
-          if (waveDelta < 1.85f) {
-            float falloff = max(0.0f, 1.0f - (dashRipples[ri].radius / 20.0f));
-            float crest = (1.0f - (waveDelta / 1.85f)) * falloff;
-            // Brighter on platforms/floor, smooth neon shockwave across the background sky
-            float strength = (dashSolid[x] & (1u << y)) ? 1.0f : 0.72f;
-            CRGB rc = CHSV(dashRipples[ri].hue, (waveDelta < 0.55f) ? 90 : 230, 255);
-            pr = (uint8_t)min(255, (int)pr + (int)(rc.r * crest * strength));
-            pg = (uint8_t)min(255, (int)pg + (int)(rc.g * crest * strength));
-            pb = (uint8_t)min(255, (int)pb + (int)(rc.b * crest * strength));
+          // Propagate landing ripple strictly along the landed platform/floor row
+          for (uint8_t ri = 0; ri < MAX_DASH_RIPPLES; ri++) {
+            if (!dashRipples[ri].active || dashRipples[ri].surfaceY != (int8_t)y) continue;
+            float dist = fabs((float)x - dashRipples[ri].originX);
+            float waveDelta = fabs(dist - dashRipples[ri].radius);
+            if (waveDelta < 1.6f) {
+              float falloff = max(0.0f, 1.0f - (dashRipples[ri].radius / 11.5f));
+              float crest = (1.0f - (waveDelta / 1.6f)) * falloff;
+              CRGB rc = CHSV(dashRipples[ri].hue, (waveDelta < 0.55f) ? 80 : 230, 255);
+              pr = (uint8_t)min(255, (int)pr + (int)(rc.r * crest));
+              pg = (uint8_t)min(255, (int)pg + (int)(rc.g * crest));
+              pb = (uint8_t)min(255, (int)pb + (int)(rc.b * crest));
+            }
           }
         }
 

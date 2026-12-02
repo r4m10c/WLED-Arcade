@@ -713,7 +713,7 @@ public:
     EXPECT_TRUE(mod.dashRipples[0].active, "Landing on platform spawns an active ripple wave");
     EXPECT_EQ(mod.dashRipples[0].surfaceY, (int8_t)5, "Ripple propagates on the landed platform surface row (y=5)");
 
-    // Step again -> ripple radius expands outward and propagates across the ENTIRE screen (including sky!)
+    // Step again -> ripple expands along the landed platform ONLY (does NOT bleed into background sky!)
     float r0 = mod.dashRipples[0].radius;
     mod.stepGeoDashGame();
     EXPECT_TRUE(mod.dashRipples[0].radius > r0, "Ripple wave expands outward over subsequent ticks");
@@ -722,9 +722,34 @@ public:
     mod.dashRipples[0].radius = 3.0f;
     mod.dashLevel = 1;
     mod.renderGeoDashOverlay();
-    uint32_t skyNearRipple = strip.fb[2][5]; // distance from (5,5) to (5,2) is 3.0 -> right on the ripple ring!
-    uint32_t skyFar = strip.fb[0][28];       // distant background sky pixel at Level 1
-    EXPECT_TRUE(skyNearRipple != skyFar, "Full-screen ripple illuminates background sky pixels beyond the platform");
+    uint32_t platAtRipple = strip.fb[5][8];  // x=8 on y=5 is dist 3.0 -> right on the platform ripple!
+    uint32_t platFar      = strip.fb[5][25]; // distant unrippled platform pixel on y=5
+    uint32_t skyAbove     = strip.fb[2][5];  // sky pixel above ripple must stay pure background color
+    uint32_t skyFar       = strip.fb[0][28];
+    EXPECT_TRUE(platAtRipple != platFar, "Landing ripple brightens pixels along the landed platform");
+    EXPECT_EQ(skyAbove, skyFar, "Platform ripple does NOT bleed onto background sky pixels");
+
+    // Long-press jump reaches significantly higher than a quick tap jump!
+    mod.resetGeoDashGame();
+    for (uint8_t x = 0; x < 32; x++) { mod.dashSolid[x] = (1u << 7); mod.dashSpike[x] = 0; }
+    mod.dashJumpHeld = false;
+    mod.triggerGeoDashJump();
+    float tapPeakY = 6.0f;
+    for (int t = 0; t < 10; t++) {
+      mod.stepGeoDashGame();
+      if (mod.dashY < tapPeakY) tapPeakY = mod.dashY;
+    }
+
+    mod.resetGeoDashGame();
+    for (uint8_t x = 0; x < 32; x++) { mod.dashSolid[x] = (1u << 7); mod.dashSpike[x] = 0; }
+    mod.dashJumpHeld = true;
+    mod.triggerGeoDashJump();
+    float holdPeakY = 6.0f;
+    for (int t = 0; t < 10; t++) {
+      mod.stepGeoDashGame();
+      if (mod.dashY < holdPeakY) holdPeakY = mod.dashY;
+    }
+    EXPECT_TRUE(holdPeakY < (tapPeakY - 1.5f), "Long-press jump rises substantially higher than a short tap jump");
 
     // Different levels change background theme color
     mod.dashRipples[0].active = false;
