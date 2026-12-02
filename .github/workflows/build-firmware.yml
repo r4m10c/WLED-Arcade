@@ -1,0 +1,117 @@
+name: Build & Test WLED-Arcade
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout WLED-Arcade
+        uses: actions/checkout@v4
+
+      - name: Compile & run C++ unit tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -DWLED_ARCADE_UNIT_TEST -Itest -Isrc test/test_wled_arcade.cpp -o test_wled_arcade
+          ./test_wled_arcade
+
+  build-firmware:
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - env: esp32s3_16MB_opi_arcade
+            base_env: esp32s3dev_16MB_opi
+            extra_usermods: audioreactive
+            out_name: WLED_16.0.1_ESP32-S3_16MB_opi_Arcade.bin
+          - env: esp32s3_8MB_opi_arcade
+            base_env: esp32s3dev_8MB_opi
+            extra_usermods: audioreactive
+            out_name: WLED_16.0.1_ESP32-S3_8MB_opi_Arcade.bin
+          - env: esp32_4MB_arcade
+            base_env: esp32dev
+            extra_usermods: ""
+            out_name: WLED_16.0.1_ESP32_4MB_Arcade.bin
+
+    steps:
+      - name: Checkout WLED-Arcade
+        uses: actions/checkout@v4
+        with:
+          path: WLED-Arcade
+
+      - name: Checkout WLED v16.0.1
+        uses: actions/checkout@v4
+        with:
+          repository: Aircoookie/WLED
+          ref: v16.0.1
+          path: WLED
+
+      - name: Setup Node.js for WLED Web UI
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Apply Arcade Main Menu UI patch & rebuild Web UI
+        working-directory: WLED
+        run: |
+          git apply ../WLED-Arcade/ui_patch/arcade-main-menu.patch
+          npm ci
+          npm run build
+
+      - name: Setup Python & PlatformIO
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install platformio
+
+      - name: Configure platformio_override.ini
+        working-directory: WLED
+        run: |
+          cat << 'EOF' > platformio_override.ini
+          [env:${{ matrix.env }}]
+          extends = env:${{ matrix.base_env }}
+          custom_usermods =
+            ${{ matrix.extra_usermods }}
+            wled-arcade = symlink://${{ github.workspace }}/WLED-Arcade
+          build_flags =
+            ${env.${{ matrix.base_env }}.build_flags}
+            -D USERMOD_WLED_ARCADE
+            -D CONFIG_BT_NIMBLE_ROLE_CENTRAL=1
+            -D CONFIG_BT_NIMBLE_SM_SC=1
+          EOF
+
+      - name: Build WLED Firmware Binary
+        working-directory: WLED
+        run: |
+          pio run -e ${{ matrix.env }}
+          mkdir -p ../dist
+          cp .pio/build/${{ matrix.env }}/firmware.bin ../dist/${{ matrix.out_name }}
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.out_name }}
+          path: dist/${{ matrix.out_name }}
+
+  release:
+    needs: build-firmware
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.bin
+          generate_release_notes: true

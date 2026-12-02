@@ -1,0 +1,1777 @@
+#pragma once
+
+#include "wled.h"
+#include <NimBLEDevice.h>
+
+// HID Over GATT (HOGP) UUIDs used by Xbox Wireless Controllers (BLE)
+static NimBLEUUID SERVICE_HID_UUID("1812");
+static NimBLEUUID CHAR_REPORT_UUID("2A4D");
+static NimBLEUUID SERVICE_BATTERY_UUID("180F");
+static NimBLEUUID CHAR_BATTERY_UUID("2A19");
+
+/**
+ * Xbox BLE HID Input Report (16 bytes for Xbox Series X|S & Xbox One BLE firmware)
+ * Byte 0..1   : Left Stick X  (uint16, 0..65535, center ~32768)
+ * Byte 2..3   : Left Stick Y  (uint16, 0..65535, center ~32768)
+ * Byte 4..5   : Right Stick X (uint16, 0..65535, center ~32768)
+ * Byte 6..7   : Right Stick Y (uint16, 0..65535, center ~32768)
+ * Byte 8..9   : Left Trigger  (uint16, 0..1023)
+ * Byte 10..11 : Right Trigger (uint16, 0..1023)
+ * Byte 12     : D-Pad Hat     (0=none, 1=N, 2=NE, 3=E, 4=SE, 5=S, 6=SW, 7=W, 8=NW)
+ * Byte 13     : Buttons Lo    (Bit0=A, Bit1=B, Bit3=X, Bit4=Y, Bit6=LB, Bit7=RB)
+ * Byte 14     : Buttons Hi    (Bit2=View/Back, Bit3=Menu/Start, Bit4=Xbox, Bit5=LS, Bit6=RS)
+ * Byte 15     : Share button  (Bit0=Share)
+ */
+struct __attribute__((packed)) XboxBleReport {
+  uint16_t lx;
+  uint16_t ly;
+  uint16_t rx;
+  uint16_t ry;
+  uint16_t lt;
+  uint16_t rt;
+  uint8_t  dpad;
+  uint8_t  buttonsLo;
+  uint8_t  buttonsHi;
+  uint8_t  share;
+};
+
+// 7 Standard Tetrominoes x 4 Rotations (4x4 bitmasks, bit 15 = top-left (0,0))
+static const uint16_t TETROMINO_SHAPES[7][4] = {
+  {0x0F00, 0x2222, 0x00F0, 0x4444}, // 0: I (Cyan)
+  {0x6600, 0x6600, 0x6600, 0x6600}, // 1: O (Yellow)
+  {0x0E40, 0x4C40, 0x4E00, 0x4640}, // 2: T (Purple)
+  {0x06C0, 0x8C40, 0x6C00, 0x4620}, // 3: S (Green)
+  {0x0C60, 0x4C80, 0xC600, 0x2640}, // 4: Z (Red)
+  {0x0E20, 0x44C0, 0x8E00, 0x6440}, // 5: J (Blue)
+  {0x0E80, 0xC440, 0x2E00, 0x4460}  // 6: L (Orange)
+};
+
+static const uint32_t TETROMINO_COLORS[8] = {
+  0,                         // 0: Empty
+  RGBW32(0, 240, 255, 0),    // 1: I - Cyan
+  RGBW32(255, 220, 0, 0),    // 2: O - Yellow
+  RGBW32(180, 0, 255, 0),    // 3: T - Purple
+  RGBW32(0, 235, 60, 0),     // 4: S - Green
+  RGBW32(255, 20, 40, 0),    // 5: Z - Red
+  RGBW32(20, 70, 255, 0),    // 6: J - Blue
+  RGBW32(255, 120, 0, 0)     // 7: L - Orange
+};
+
+class XboxBleUsermod;
+static XboxBleUsermod* g_xboxUsermod = nullptr;
+
+class XboxBleUsermod : public Usermod {
+#ifdef WLED_ARCADE_UNIT_TEST
+  friend class WledArcadeTestSuite;
+#endif
+private:
+  bool enabled = true;
+  bool bleInitialized = false;
+  bool pendingScanRequest = false;
+  bool pendingClearList = false;
+  bool pendingClearBonds = false;
+  bool pendingDisconnect = false;
+  bool pendingConnectByMac = false;
+  String pendingConnectMac = "";
+  bool autoConnectSaved = true;
+  bool autoConnectAny = false;
+  volatile bool connected = false;
+  volatile bool shouldConnect = false;
+  volatile bool isConnecting = false;
+  volatile bool isScanning = false;
+
+  uint32_t scanDurationSec = 6;
+  uint32_t lastScanAttemptMs = 0;
+  uint32_t lastConnectAttemptMs = 0;
+  uint32_t lastInputApplyMs = 0;
+  uint32_t scanIntervalMs = 25000;
+  uint16_t deadzone = 6500;
+
+  String targetMac = "";
+  String connectedName = "";
+  String connectedMac = "";
+  uint8_t batteryLevel = 0;
+
+  NimBLEAdvertisedDevice* targetDevice = nullptr;
+  NimBLEClient* pClient = nullptr;
+
+  volatile bool hasNewReport = false;
+  XboxBleReport latestReport = {32768, 32768, 32768, 32768, 0, 0, 0, 0, 0, 0};
+  XboxBleReport prevReport   = {32768, 32768, 32768, 32768, 0, 0, 0, 0, 0, 0};
+
+  struct ScannedPad {
+    String name;
+    String address;
+    int rssi;
+    NimBLEAdvertisedDevice advCopy;
+    bool hasAdv = false;
+  };
+  std::vector<ScannedPad> discoveredPads;
+
+  // =========================================================================
+  // 8x32 Matrix Arcade Engine: Mode Selection
+  // (0: WLED Lighting | 1: Snake | 2: Tetris | 3: Pong | 4: Breakout)
+  // =========================================================================
+  static const uint8_t MATRIX_W = 32;
+  static const uint8_t MATRIX_H = 8;
+  static const uint16_t MAX_SNAKE_LEN = 256;
+
+  enum ActiveMode : uint8_t {
+    MODE_WLED     = 0,
+    MODE_SNAKE    = 1,
+    MODE_TETRIS   = 2,
+    MODE_PONG     = 3,
+    MODE_BREAKOUT = 4
+  };
+
+  ActiveMode activeMode = MODE_WLED;
+  bool customSerpentine = true;
+  bool customColumnMajor = true;
+
+  // --- 1. Snake State ---
+  enum SnakeDir : uint8_t {
+    DIR_RIGHT = 0,
+    DIR_DOWN  = 1,
+    DIR_LEFT  = 2,
+    DIR_UP    = 3
+  };
+
+  struct Point2D {
+    int8_t x;
+    int8_t y;
+  };
+
+  bool snakePaused = false;
+  bool snakeGameOver = false;
+  bool snakeWallWrap = true;
+
+  Point2D snakeBody[MAX_SNAKE_LEN];
+  uint16_t snakeLen = 3;
+  uint16_t snakeScore = 0;
+  uint16_t snakeHighScore = 0;
+  SnakeDir snakeDir = DIR_RIGHT;
+  SnakeDir nextSnakeDir = DIR_RIGHT;
+  Point2D foodPos = {16, 4};
+
+  uint32_t lastSnakeStepMs = 0;
+  uint16_t baseSnakeIntervalMs = 150;
+  uint16_t currentSnakeIntervalMs = 150;
+  uint32_t gameOverAnimMs = 0;
+
+  // --- 2. Tetris State (8 columns wide x 32 rows tall) ---
+  static const uint8_t TETRIS_W = 8;
+  static const uint8_t TETRIS_H = 32;
+
+  uint8_t tetrisBoard[TETRIS_H][TETRIS_W];
+  bool tetrisPaused = false;
+  bool tetrisGameOver = false;
+  bool tetrisVerticalHold = false;
+
+  int8_t curPieceType = 0;
+  int8_t nextPieceType = 1;
+  int8_t curRotation = 0;
+  int8_t curPieceX = 2;
+  int8_t curPieceY = 0;
+
+  uint16_t tetrisScore = 0;
+  uint16_t tetrisHighScore = 0;
+  uint16_t tetrisLines = 0;
+  uint32_t lastTetrisFallMs = 0;
+  uint32_t lastTetrisMoveMs = 0;
+  uint16_t baseTetrisFallMs = 450;
+
+  // --- 3. Pong State (32x8 Horizontal Arena: Left Paddle vs Right AI / 2P) ---
+  static const uint8_t PONG_PADDLE_H = 3;
+  static const uint8_t PONG_WIN_SCORE = 7;
+
+  bool pongPaused = false;
+  bool pongGameOver = false;
+  bool pongTwoPlayer = false; // Toggle with X button: 1P vs AI or 2P (Left Stick vs Right Stick!)
+  int8_t pongLeftY = 2;       // 0..(MATRIX_H - PONG_PADDLE_H)
+  int8_t pongRightY = 2;
+  float pongBallX = 16.0f;
+  float pongBallY = 4.0f;
+  float pongBallVX = -0.65f;
+  float pongBallVY = 0.30f;
+  uint8_t pongScoreLeft = 0;
+  uint8_t pongScoreRight = 0;
+  uint32_t lastPongStepMs = 0;
+  uint32_t lastPongPaddleMs = 0;
+
+  // --- 4. Breakout State (8x32 Vertical Brick Tower or 32x8 Horizontal) ---
+  // Played horizontally along the 32x8 panel:
+  // Player paddle is at x = 0 (3 pixels tall along y = 0..7),
+  // 6 columns of colorful bricks occupy x = 24..29 (8 bricks per column = 48 bricks total)
+  static const uint8_t BREAKOUT_COLS = 6;
+  static const uint8_t BREAKOUT_ROWS = 8;
+  static const uint8_t BREAKOUT_PADDLE_H = 3;
+
+  uint8_t breakoutBricks[BREAKOUT_COLS]; // Bitmask of 8 rows per brick column (x = 24..29)
+  bool breakoutPaused = false;
+  bool breakoutGameOver = false;
+  uint8_t breakoutLives = 3;
+  uint16_t breakoutScore = 0;
+  uint16_t breakoutHighScore = 0;
+  int8_t breakoutPaddleY = 2;
+  float breakoutBallX = 2.0f;
+  float breakoutBallY = 3.5f;
+  float breakoutBallVX = 0.65f;
+  float breakoutBallVY = 0.30f;
+  uint32_t lastBreakoutStepMs = 0;
+  uint32_t lastBreakoutPaddleMs = 0;
+
+  // =========================================================================
+  // 8x32 Pixel Addressing Helpers
+  // =========================================================================
+  uint16_t xyToIndex(uint8_t x, uint8_t y) {
+    if (customColumnMajor) {
+      if (customSerpentine && (x & 0x01)) {
+        return (x * MATRIX_H) + (MATRIX_H - 1 - y);
+      }
+      return (x * MATRIX_H) + y;
+    } else {
+      if (customSerpentine && (y & 0x01)) {
+        return (y * MATRIX_W) + (MATRIX_W - 1 - x);
+      }
+      return (y * MATRIX_W) + x;
+    }
+  }
+
+  void setMatrixPixel(uint8_t x, uint8_t y, uint32_t rgbwColor) {
+    if (x >= MATRIX_W || y >= MATRIX_H) return;
+  #ifndef WLED_DISABLE_2D
+    if (strip.isMatrix) {
+      strip.setPixelColorXY(x, y, rgbwColor);
+      return;
+    }
+  #endif
+    uint16_t idx = xyToIndex(x, y);
+    if (idx < strip.getLengthTotal()) {
+      strip.setPixelColor(idx, rgbwColor);
+    }
+  }
+
+  void clearMatrix() {
+    uint32_t bg = RGBW32(0, 0, 0, 0);
+    for (uint8_t y = 0; y < MATRIX_H; y++) {
+      for (uint8_t x = 0; x < MATRIX_W; x++) {
+        setMatrixPixel(x, y, bg);
+      }
+    }
+  }
+
+  void setTetrisCell(int8_t col, int8_t row, uint32_t color) {
+    if (col < 0 || col >= TETRIS_W || row < 0 || row >= TETRIS_H) return;
+    setMatrixPixel((uint8_t)row, (uint8_t)col, color);
+  }
+
+  // =========================================================================
+  // 5x7 Pixel Font & Scrolling "GAME OVER" + Score Marquee Renderer
+  // =========================================================================
+  void getGlyph5x7(char c, uint8_t outCols[5]) {
+    if (c >= 'a' && c <= 'z') c -= 32;
+    switch (c) {
+      case 'A': outCols[0]=0x7E; outCols[1]=0x11; outCols[2]=0x11; outCols[3]=0x11; outCols[4]=0x7E; break;
+      case 'B': outCols[0]=0x7F; outCols[1]=0x49; outCols[2]=0x49; outCols[3]=0x49; outCols[4]=0x36; break;
+      case 'C': outCols[0]=0x3E; outCols[1]=0x41; outCols[2]=0x41; outCols[3]=0x41; outCols[4]=0x22; break;
+      case 'D': outCols[0]=0x7F; outCols[1]=0x41; outCols[2]=0x41; outCols[3]=0x22; outCols[4]=0x1C; break;
+      case 'E': outCols[0]=0x7F; outCols[1]=0x49; outCols[2]=0x49; outCols[3]=0x49; outCols[4]=0x41; break;
+      case 'F': outCols[0]=0x7F; outCols[1]=0x09; outCols[2]=0x09; outCols[3]=0x09; outCols[4]=0x01; break;
+      case 'G': outCols[0]=0x3E; outCols[1]=0x41; outCols[2]=0x49; outCols[3]=0x49; outCols[4]=0x7A; break;
+      case 'H': outCols[0]=0x7F; outCols[1]=0x08; outCols[2]=0x08; outCols[3]=0x08; outCols[4]=0x7F; break;
+      case 'I': outCols[0]=0x00; outCols[1]=0x41; outCols[2]=0x7F; outCols[3]=0x41; outCols[4]=0x00; break;
+      case 'K': outCols[0]=0x7F; outCols[1]=0x08; outCols[2]=0x14; outCols[3]=0x22; outCols[4]=0x41; break;
+      case 'L': outCols[0]=0x7F; outCols[1]=0x40; outCols[2]=0x40; outCols[3]=0x40; outCols[4]=0x40; break;
+      case 'M': outCols[0]=0x7F; outCols[1]=0x02; outCols[2]=0x0C; outCols[3]=0x02; outCols[4]=0x7F; break;
+      case 'N': outCols[0]=0x7F; outCols[1]=0x04; outCols[2]=0x08; outCols[3]=0x10; outCols[4]=0x7F; break;
+      case 'O': outCols[0]=0x3E; outCols[1]=0x41; outCols[2]=0x41; outCols[3]=0x41; outCols[4]=0x3E; break;
+      case 'P': outCols[0]=0x7F; outCols[1]=0x09; outCols[2]=0x09; outCols[3]=0x09; outCols[4]=0x06; break;
+      case 'R': outCols[0]=0x7F; outCols[1]=0x09; outCols[2]=0x19; outCols[3]=0x29; outCols[4]=0x46; break;
+      case 'S': outCols[0]=0x46; outCols[1]=0x49; outCols[2]=0x49; outCols[3]=0x49; outCols[4]=0x31; break;
+      case 'T': outCols[0]=0x01; outCols[1]=0x01; outCols[2]=0x7F; outCols[3]=0x01; outCols[4]=0x01; break;
+      case 'U': outCols[0]=0x3F; outCols[1]=0x40; outCols[2]=0x40; outCols[3]=0x40; outCols[4]=0x3F; break;
+      case 'V': outCols[0]=0x1F; outCols[1]=0x20; outCols[2]=0x40; outCols[3]=0x20; outCols[4]=0x1F; break;
+      case 'W': outCols[0]=0x3F; outCols[1]=0x40; outCols[2]=0x38; outCols[3]=0x40; outCols[4]=0x3F; break;
+      case 'X': outCols[0]=0x63; outCols[1]=0x14; outCols[2]=0x08; outCols[3]=0x14; outCols[4]=0x63; break;
+      case 'Y': outCols[0]=0x07; outCols[1]=0x08; outCols[2]=0x70; outCols[3]=0x08; outCols[4]=0x07; break;
+      case '0': outCols[0]=0x3E; outCols[1]=0x51; outCols[2]=0x49; outCols[3]=0x45; outCols[4]=0x3E; break;
+      case '1': outCols[0]=0x00; outCols[1]=0x42; outCols[2]=0x7F; outCols[3]=0x40; outCols[4]=0x00; break;
+      case '2': outCols[0]=0x42; outCols[1]=0x61; outCols[2]=0x51; outCols[3]=0x49; outCols[4]=0x46; break;
+      case '3': outCols[0]=0x21; outCols[1]=0x41; outCols[2]=0x45; outCols[3]=0x4B; outCols[4]=0x31; break;
+      case '4': outCols[0]=0x18; outCols[1]=0x14; outCols[2]=0x12; outCols[3]=0x7F; outCols[4]=0x10; break;
+      case '5': outCols[0]=0x27; outCols[1]=0x45; outCols[2]=0x45; outCols[3]=0x45; outCols[4]=0x39; break;
+      case '6': outCols[0]=0x3C; outCols[1]=0x4A; outCols[2]=0x49; outCols[3]=0x49; outCols[4]=0x30; break;
+      case '7': outCols[0]=0x01; outCols[1]=0x71; outCols[2]=0x09; outCols[3]=0x05; outCols[4]=0x03; break;
+      case '8': outCols[0]=0x36; outCols[1]=0x49; outCols[2]=0x49; outCols[3]=0x49; outCols[4]=0x36; break;
+      case '9': outCols[0]=0x06; outCols[1]=0x49; outCols[2]=0x49; outCols[3]=0x29; outCols[4]=0x1E; break;
+      case ':': outCols[0]=0x00; outCols[1]=0x00; outCols[2]=0x14; outCols[3]=0x00; outCols[4]=0x00; break;
+      case '-': outCols[0]=0x00; outCols[1]=0x08; outCols[2]=0x08; outCols[3]=0x08; outCols[4]=0x00; break;
+      case '!': outCols[0]=0x00; outCols[1]=0x00; outCols[2]=0x5F; outCols[3]=0x00; outCols[4]=0x00; break;
+      default:  outCols[0]=0x00; outCols[1]=0x00; outCols[2]=0x00; outCols[3]=0x00; outCols[4]=0x00; break;
+    }
+  }
+
+  void renderScrollingGameOver(uint16_t scoreVal, const char* customPrefix = nullptr) {
+    clearMatrix();
+
+    char msg[40];
+    if (customPrefix) {
+      snprintf(msg, sizeof(msg), "%s %u", customPrefix, (unsigned)scoreVal);
+    } else {
+      snprintf(msg, sizeof(msg), "GAME OVER! SCORE:%u", (unsigned)scoreVal);
+    }
+
+    int16_t len = strlen(msg);
+    int16_t textPixelWidth = len * 6; // 5 cols + 1 col spacing per char
+    int16_t totalCycleCols = MATRIX_W + textPixelWidth + 8;
+
+    // Advance 1 pixel column every 60ms (~16.6 cols/sec for smooth readability on 32x8)
+    uint32_t elapsedMs = millis() - gameOverAnimMs;
+    int16_t scrollOffset = (elapsedMs / 60) % totalCycleCols;
+    int16_t startX = MATRIX_W - scrollOffset;
+
+    for (int16_t i = 0; i < len; i++) {
+      int16_t charX = startX + (i * 6);
+      if (charX + 5 < 0 || charX >= MATRIX_W) continue;
+
+      uint8_t cols[5];
+      getGlyph5x7(msg[i], cols);
+
+      // Color "GAME OVER!" in fiery Red/Orange gradient, and "SCORE:xx" in bright Gold/Cyan
+      bool isScorePart = (i >= 10);
+      for (int8_t cx = 0; cx < 5; cx++) {
+        int16_t px = charX + cx;
+        if (px < 0 || px >= MATRIX_W) continue;
+        uint8_t colBits = cols[cx];
+        for (int8_t cy = 0; cy < 7; cy++) {
+          if (colBits & (1 << cy)) {
+            uint32_t pixColor;
+            if (isScorePart) {
+              pixColor = (cy < 3) ? RGBW32(255, 235, 40, 0) : RGBW32(255, 165, 0, 0);
+            } else {
+              pixColor = (cy < 3) ? RGBW32(255, 70, 10, 0) : RGBW32(230, 0, 25, 0);
+            }
+            setMatrixPixel((uint8_t)px, (uint8_t)cy, pixColor);
+          }
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // 1. Snake Game Logic
+  // =========================================================================
+  void spawnFood() {
+    for (uint16_t attempts = 0; attempts < 512; attempts++) {
+      int8_t fx = random(0, MATRIX_W);
+      int8_t fy = random(0, MATRIX_H);
+      bool onSnake = false;
+      for (uint16_t i = 0; i < snakeLen; i++) {
+        if (snakeBody[i].x == fx && snakeBody[i].y == fy) {
+          onSnake = true;
+          break;
+        }
+      }
+      if (!onSnake) {
+        foodPos.x = fx;
+        foodPos.y = fy;
+        return;
+      }
+    }
+  }
+
+  void resetSnakeGame() {
+    snakeLen = 3;
+    snakeScore = 0;
+    snakeDir = DIR_RIGHT;
+    nextSnakeDir = DIR_RIGHT;
+    snakeGameOver = false;
+    snakePaused = false;
+
+    int8_t startX = MATRIX_W / 4;
+    int8_t startY = MATRIX_H / 2;
+    for (uint16_t i = 0; i < snakeLen; i++) {
+      snakeBody[i].x = startX - i;
+      snakeBody[i].y = startY;
+    }
+    spawnFood();
+    lastSnakeStepMs = millis();
+  }
+
+  void queueSnakeDirection(SnakeDir candidate) {
+    if ((snakeDir == DIR_LEFT  && candidate == DIR_RIGHT) ||
+        (snakeDir == DIR_RIGHT && candidate == DIR_LEFT)  ||
+        (snakeDir == DIR_UP    && candidate == DIR_DOWN)  ||
+        (snakeDir == DIR_DOWN  && candidate == DIR_UP)) {
+      return;
+    }
+    nextSnakeDir = candidate;
+  }
+
+  void stepSnakeGame() {
+    if (activeMode != MODE_SNAKE || snakePaused || snakeGameOver) return;
+
+    snakeDir = nextSnakeDir;
+    Point2D newHead = snakeBody[0];
+
+    switch (snakeDir) {
+      case DIR_RIGHT: newHead.x++; break;
+      case DIR_LEFT:  newHead.x--; break;
+      case DIR_DOWN:  newHead.y++; break;
+      case DIR_UP:    newHead.y--; break;
+    }
+
+    if (snakeWallWrap) {
+      if (newHead.x < 0) newHead.x = MATRIX_W - 1;
+      else if (newHead.x >= MATRIX_W) newHead.x = 0;
+      if (newHead.y < 0) newHead.y = MATRIX_H - 1;
+      else if (newHead.y >= MATRIX_H) newHead.y = 0;
+    } else {
+      if (newHead.x < 0 || newHead.x >= MATRIX_W || newHead.y < 0 || newHead.y >= MATRIX_H) {
+        snakeGameOver = true;
+        gameOverAnimMs = millis();
+        return;
+      }
+    }
+
+    bool ateFood = (newHead.x == foodPos.x && newHead.y == foodPos.y);
+    uint16_t checkLimit = ateFood ? snakeLen : (snakeLen - 1);
+
+    for (uint16_t i = 0; i < checkLimit; i++) {
+      if (snakeBody[i].x == newHead.x && snakeBody[i].y == newHead.y) {
+        snakeGameOver = true;
+        gameOverAnimMs = millis();
+        return;
+      }
+    }
+
+    if (ateFood && snakeLen < MAX_SNAKE_LEN) {
+      snakeLen++;
+      snakeScore++;
+      if (snakeScore > snakeHighScore) snakeHighScore = snakeScore;
+    }
+
+    for (uint16_t i = snakeLen - 1; i > 0; i--) {
+      snakeBody[i] = snakeBody[i - 1];
+    }
+    snakeBody[0] = newHead;
+
+    if (ateFood) {
+      spawnFood();
+    }
+  }
+
+  void renderSnakeOverlay() {
+    clearMatrix();
+
+    if (snakeGameOver) {
+      // For the first 1.2s, flash the crashed snake in red; then scroll "GAME OVER! SCORE:X" across the 32x8 matrix
+      if (millis() - gameOverAnimMs < 1200) {
+        bool flashOn = ((millis() - gameOverAnimMs) / 200) % 2 == 0;
+        for (uint16_t i = 0; i < snakeLen; i++) {
+          uint32_t c = flashOn ? RGBW32(255, 15, 0, 0) : RGBW32(60, 0, 0, 0);
+          setMatrixPixel(snakeBody[i].x, snakeBody[i].y, c);
+        }
+      } else {
+        renderScrollingGameOver(snakeScore);
+      }
+      return;
+    }
+
+    uint8_t pulse = beatsin8_t(90, 140, 255);
+    setMatrixPixel(foodPos.x, foodPos.y, RGBW32(pulse, 0, 30, 0));
+
+    for (int16_t i = snakeLen - 1; i >= 0; i--) {
+      if (i == 0) {
+        uint32_t headCol = snakePaused ? RGBW32(255, 180, 0, 0) : RGBW32(220, 255, 255, 0);
+        setMatrixPixel(snakeBody[0].x, snakeBody[0].y, headCol);
+      } else {
+        uint8_t hue = (uint8_t)(96 + (i * 4));
+        CRGB c = CHSV(hue, 240, 200);
+        setMatrixPixel(snakeBody[i].x, snakeBody[i].y, RGBW32(c.r, c.g, c.b, 0));
+      }
+    }
+  }
+
+  // =========================================================================
+  // 2. Tetris Game Logic (8x32 Well)
+  // =========================================================================
+  bool tetrisCheckCollision(int8_t px, int8_t py, int8_t rot) {
+    uint16_t mask = TETROMINO_SHAPES[curPieceType][rot & 0x03];
+    for (int8_t r = 0; r < 4; r++) {
+      for (int8_t c = 0; c < 4; c++) {
+        if (mask & (0x8000 >> (r * 4 + c))) {
+          int8_t bx = px + c;
+          int8_t by = py + r;
+          if (bx < 0 || bx >= TETRIS_W || by >= TETRIS_H) return true;
+          if (by >= 0 && tetrisBoard[by][bx] != 0) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void spawnTetrisPiece() {
+    curPieceType = nextPieceType;
+    nextPieceType = random(0, 7);
+    curRotation = 0;
+    curPieceX = (TETRIS_W / 2) - 2;
+    curPieceY = 0;
+
+    if (tetrisCheckCollision(curPieceX, curPieceY, curRotation)) {
+      tetrisGameOver = true;
+      gameOverAnimMs = millis();
+    }
+  }
+
+  void resetTetrisGame() {
+    memset(tetrisBoard, 0, sizeof(tetrisBoard));
+    tetrisScore = 0;
+    tetrisLines = 0;
+    tetrisPaused = false;
+    tetrisGameOver = false;
+    nextPieceType = random(0, 7);
+    spawnTetrisPiece();
+    lastTetrisFallMs = millis();
+  }
+
+  void lockTetrisPieceAndClearLines() {
+    uint16_t mask = TETROMINO_SHAPES[curPieceType][curRotation & 0x03];
+    for (int8_t r = 0; r < 4; r++) {
+      for (int8_t c = 0; c < 4; c++) {
+        if (mask & (0x8000 >> (r * 4 + c))) {
+          int8_t bx = curPieceX + c;
+          int8_t by = curPieceY + r;
+          if (bx >= 0 && bx < TETRIS_W && by >= 0 && by < TETRIS_H) {
+            tetrisBoard[by][bx] = curPieceType + 1;
+          }
+        }
+      }
+    }
+
+    uint8_t cleared = 0;
+    for (int8_t row = TETRIS_H - 1; row >= 0; row--) {
+      bool full = true;
+      for (uint8_t col = 0; col < TETRIS_W; col++) {
+        if (tetrisBoard[row][col] == 0) {
+          full = false;
+          break;
+        }
+      }
+      if (full) {
+        cleared++;
+        for (int8_t pull = row; pull > 0; pull--) {
+          memcpy(tetrisBoard[pull], tetrisBoard[pull - 1], TETRIS_W);
+        }
+        memset(tetrisBoard[0], 0, TETRIS_W);
+        row++;
+      }
+    }
+
+    if (cleared > 0) {
+      static const uint16_t LINE_POINTS[5] = {0, 10, 30, 60, 100};
+      tetrisLines += cleared;
+      tetrisScore += LINE_POINTS[min((uint8_t)4, cleared)];
+      if (tetrisScore > tetrisHighScore) tetrisHighScore = tetrisScore;
+    }
+
+    spawnTetrisPiece();
+  }
+
+  void rotateTetrisPiece(int8_t dir) {
+    int8_t candRot = (curRotation + dir + 4) & 0x03;
+    static const int8_t KICKS[4] = {0, -1, 1, -2};
+    for (uint8_t k = 0; k < 4; k++) {
+      if (!tetrisCheckCollision(curPieceX + KICKS[k], curPieceY, candRot)) {
+        curPieceX += KICKS[k];
+        curRotation = candRot;
+        return;
+      }
+    }
+  }
+
+  void stepTetrisGame() {
+    if (activeMode != MODE_TETRIS || tetrisPaused || tetrisGameOver) return;
+
+    if (!tetrisCheckCollision(curPieceX, curPieceY + 1, curRotation)) {
+      curPieceY++;
+    } else {
+      lockTetrisPieceAndClearLines();
+    }
+  }
+
+  void renderTetrisOverlay() {
+    if (tetrisGameOver && (millis() - gameOverAnimMs >= 1200)) {
+      renderScrollingGameOver(tetrisScore);
+      return;
+    }
+    for (int8_t row = 0; row < TETRIS_H; row++) {
+      for (int8_t col = 0; col < TETRIS_W; col++) {
+        uint8_t cell = tetrisBoard[row][col];
+        if (tetrisGameOver) {
+          bool flash = ((millis() - gameOverAnimMs) / 250) % 2 == 0;
+          uint32_t c = (cell != 0) ? (flash ? RGBW32(200, 15, 0, 0) : TETROMINO_COLORS[cell]) : RGBW32(0, 0, 0, 0);
+          setTetrisCell(col, row, c);
+        } else {
+          setTetrisCell(col, row, TETROMINO_COLORS[cell]);
+        }
+      }
+    }
+
+    if (tetrisGameOver) return;
+
+    int8_t ghostY = curPieceY;
+    while (!tetrisCheckCollision(curPieceX, ghostY + 1, curRotation)) {
+      ghostY++;
+    }
+    uint16_t mask = TETROMINO_SHAPES[curPieceType][curRotation & 0x03];
+    if (ghostY > curPieceY) {
+      for (int8_t r = 0; r < 4; r++) {
+        for (int8_t c = 0; c < 4; c++) {
+          if (mask & (0x8000 >> (r * 4 + c))) {
+            setTetrisCell(curPieceX + c, ghostY + r, RGBW32(22, 22, 28, 0));
+          }
+        }
+      }
+    }
+
+    uint32_t activeCol = tetrisPaused ? RGBW32(255, 255, 255, 0) : TETROMINO_COLORS[curPieceType + 1];
+    for (int8_t r = 0; r < 4; r++) {
+      for (int8_t c = 0; c < 4; c++) {
+        if (mask & (0x8000 >> (r * 4 + c))) {
+          setTetrisCell(curPieceX + c, curPieceY + r, activeCol);
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // 3. Pong Game Logic (32x8 Arena: Left Player vs Right AI or 2-Player)
+  // =========================================================================
+  void servePongBall(int8_t dirX) {
+    pongBallX = (MATRIX_W / 2.0f);
+    pongBallY = (MATRIX_H / 2.0f);
+    pongBallVX = dirX * 0.65f;
+    pongBallVY = (random(-40, 41) / 100.0f);
+    if (fabs(pongBallVY) < 0.15f) pongBallVY = 0.22f;
+  }
+
+  void resetPongGame() {
+    pongScoreLeft = 0;
+    pongScoreRight = 0;
+    pongLeftY = 2;
+    pongRightY = 2;
+    pongPaused = false;
+    pongGameOver = false;
+    servePongBall(1);
+    lastPongStepMs = millis();
+  }
+
+  void stepPongGame() {
+    if (activeMode != MODE_PONG || pongPaused || pongGameOver) return;
+
+    pongBallX += pongBallVX;
+    pongBallY += pongBallVY;
+
+    // Top/Bottom wall bounce
+    if (pongBallY <= 0.0f) {
+      pongBallY = 0.0f;
+      pongBallVY = fabs(pongBallVY);
+    } else if (pongBallY >= (MATRIX_H - 1.0f)) {
+      pongBallY = MATRIX_H - 1.0f;
+      pongBallVY = -fabs(pongBallVY);
+    }
+
+    int8_t by = (int8_t)(pongBallY + 0.5f);
+
+    // Left Paddle collision at x = 1
+    if (pongBallVX < 0 && pongBallX <= 1.4f && pongBallX >= 0.4f) {
+      if (by >= pongLeftY && by < (pongLeftY + PONG_PADDLE_H)) {
+        pongBallX = 1.5f;
+        pongBallVX = min(1.15f, (float)(fabs(pongBallVX) * 1.06f));
+        float hitOffset = (pongBallY - (pongLeftY + 1.0f)); // -1..+1
+        pongBallVY = constrain(pongBallVY + hitOffset * 0.25f, -0.75f, 0.75f);
+      }
+    }
+
+    // Right Paddle collision at x = 30
+    if (pongBallVX > 0 && pongBallX >= (MATRIX_W - 2.4f) && pongBallX <= (MATRIX_W - 1.4f)) {
+      if (by >= pongRightY && by < (pongRightY + PONG_PADDLE_H)) {
+        pongBallX = MATRIX_W - 2.5f;
+        pongBallVX = -min(1.15f, (float)(fabs(pongBallVX) * 1.06f));
+        float hitOffset = (pongBallY - (pongRightY + 1.0f));
+        pongBallVY = constrain(pongBallVY + hitOffset * 0.25f, -0.75f, 0.75f);
+      }
+    }
+
+    // AI tracking for Right Paddle when in 1-Player mode
+    if (!pongTwoPlayer && pongBallVX > 0 && pongBallX > 12.0f) {
+      int8_t centerR = pongRightY + 1;
+      if (by > centerR && pongRightY < (MATRIX_H - PONG_PADDLE_H)) pongRightY++;
+      else if (by < centerR && pongRightY > 0) pongRightY--;
+    }
+
+    // Scoring checks
+    if (pongBallX < 0.0f) {
+      pongScoreRight++;
+      if (pongScoreRight >= PONG_WIN_SCORE) {
+        pongGameOver = true;
+        gameOverAnimMs = millis();
+      } else {
+        servePongBall(1);
+      }
+    } else if (pongBallX >= MATRIX_W) {
+      pongScoreLeft++;
+      if (pongScoreLeft >= PONG_WIN_SCORE) {
+        pongGameOver = true;
+        gameOverAnimMs = millis();
+      } else {
+        servePongBall(-1);
+      }
+    }
+  }
+
+  void renderPongOverlay() {
+    clearMatrix();
+
+    // Subtle center net at x = 15..16
+    for (uint8_t y = 0; y < MATRIX_H; y += 2) {
+      setMatrixPixel(15, y, RGBW32(15, 15, 22, 0));
+    }
+
+    // Score pips along top row (Left player in Cyan from x=12..6, Right player in Magenta from x=19..25)
+    for (uint8_t s = 0; s < min((uint8_t)7, pongScoreLeft); s++) {
+      setMatrixPixel(13 - s, 0, RGBW32(0, 180, 255, 0));
+    }
+    for (uint8_t s = 0; s < min((uint8_t)7, pongScoreRight); s++) {
+      setMatrixPixel(18 + s, 0, RGBW32(255, 0, 140, 0));
+    }
+
+    // Left Paddle (x = 0, Cyan)
+    for (uint8_t i = 0; i < PONG_PADDLE_H; i++) {
+      setMatrixPixel(0, pongLeftY + i, RGBW32(0, 240, 255, 0));
+    }
+
+    // Right Paddle (x = 31, Magenta for AI or Orange for 2P)
+    uint32_t rightCol = pongTwoPlayer ? RGBW32(255, 140, 0, 0) : RGBW32(255, 20, 140, 0);
+    for (uint8_t i = 0; i < PONG_PADDLE_H; i++) {
+      setMatrixPixel(MATRIX_W - 1, pongRightY + i, rightCol);
+    }
+
+    // Ball or Scrolling Game Over
+    if (pongGameOver) {
+      renderScrollingGameOver(max(pongScoreLeft, pongScoreRight), (pongScoreLeft > pongScoreRight) ? "P1 WINS! SCORE:" : "P2 WINS! SCORE:");
+      return;
+    } else {
+      uint8_t bx = constrain((int)(pongBallX + 0.5f), 0, MATRIX_W - 1);
+      uint8_t by = constrain((int)(pongBallY + 0.5f), 0, MATRIX_H - 1);
+      setMatrixPixel(bx, by, RGBW32(255, 255, 255, 0));
+    }
+  }
+
+  // =========================================================================
+  // 4. Breakout Game Logic (32x8 Matrix: Left Paddle at x=0, 6x8 Bricks at x=25..30)
+  // =========================================================================
+  void refillBreakoutBricks() {
+    for (uint8_t c = 0; c < BREAKOUT_COLS; c++) {
+      breakoutBricks[c] = 0xFF; // All 8 bricks in column active
+    }
+  }
+
+  void serveBreakoutBall() {
+    breakoutBallX = 2.0f;
+    breakoutBallY = breakoutPaddleY + 1.0f;
+    breakoutBallVX = 0.65f;
+    breakoutBallVY = (random(0, 2) == 0) ? 0.30f : -0.30f;
+  }
+
+  void resetBreakoutGame() {
+    refillBreakoutBricks();
+    breakoutLives = 3;
+    breakoutScore = 0;
+    breakoutPaddleY = 2;
+    breakoutPaused = false;
+    breakoutGameOver = false;
+    serveBreakoutBall();
+    lastBreakoutStepMs = millis();
+  }
+
+  void stepBreakoutGame() {
+    if (activeMode != MODE_BREAKOUT || breakoutPaused || breakoutGameOver) return;
+
+    breakoutBallX += breakoutBallVX;
+    breakoutBallY += breakoutBallVY;
+
+    // Top/Bottom bounce (y = 0..7)
+    if (breakoutBallY <= 0.0f) {
+      breakoutBallY = 0.0f;
+      breakoutBallVY = fabs(breakoutBallVY);
+    } else if (breakoutBallY >= (MATRIX_H - 1.0f)) {
+      breakoutBallY = MATRIX_H - 1.0f;
+      breakoutBallVY = -fabs(breakoutBallVY);
+    }
+
+    // Far right wall bounce (x = 31)
+    if (breakoutBallX >= (MATRIX_W - 1.0f)) {
+      breakoutBallX = MATRIX_W - 1.0f;
+      breakoutBallVX = -fabs(breakoutBallVX);
+    }
+
+    int8_t bx = (int8_t)(breakoutBallX + 0.5f);
+    int8_t by = constrain((int)(breakoutBallY + 0.5f), 0, MATRIX_H - 1);
+
+    // Paddle bounce at x = 1
+    if (breakoutBallVX < 0 && breakoutBallX <= 1.5f && breakoutBallX >= 0.3f) {
+      if (by >= breakoutPaddleY && by < (breakoutPaddleY + BREAKOUT_PADDLE_H)) {
+        breakoutBallX = 1.6f;
+        breakoutBallVX = fabs(breakoutBallVX);
+        float offset = (breakoutBallY - (breakoutPaddleY + 1.0f));
+        breakoutBallVY = constrain(breakoutBallVY + offset * 0.25f, -0.75f, 0.75f);
+      }
+    }
+
+    // Brick collision check (Bricks live at x = 25..30)
+    if (bx >= 25 && bx < (25 + BREAKOUT_COLS)) {
+      uint8_t colIdx = bx - 25;
+      if (breakoutBricks[colIdx] & (1 << by)) {
+        breakoutBricks[colIdx] &= ~(1 << by);
+        breakoutBallVX = -breakoutBallVX;
+        breakoutScore += 5;
+        if (breakoutScore > breakoutHighScore) breakoutHighScore = breakoutScore;
+
+        // Check if all 48 bricks cleared -> next wave!
+        bool anyLeft = false;
+        for (uint8_t c = 0; c < BREAKOUT_COLS; c++) {
+          if (breakoutBricks[c] != 0) {
+            anyLeft = true;
+            break;
+          }
+        }
+        if (!anyLeft) {
+          refillBreakoutBricks();
+          breakoutBallVX = min(1.05f, (float)(fabs(breakoutBallVX) * 1.12f));
+          serveBreakoutBall();
+          return;
+        }
+      }
+    }
+
+    // Missed ball past left edge (x < 0)
+    if (breakoutBallX < 0.0f) {
+      if (breakoutLives > 1) {
+        breakoutLives--;
+        serveBreakoutBall();
+      } else {
+        breakoutLives = 0;
+        breakoutGameOver = true;
+        gameOverAnimMs = millis();
+      }
+    }
+  }
+
+  void renderBreakoutOverlay() {
+    if (breakoutGameOver && (millis() - gameOverAnimMs >= 1000)) {
+      renderScrollingGameOver(breakoutScore);
+      return;
+    }
+    clearMatrix();
+
+    // Draw Paddle at x = 0 (Cyan, or Red flash on Game Over)
+    uint32_t padCol = breakoutGameOver ? RGBW32(255, 20, 0, 0) : RGBW32(0, 230, 255, 0);
+    for (uint8_t i = 0; i < BREAKOUT_PADDLE_H; i++) {
+      setMatrixPixel(0, breakoutPaddleY + i, padCol);
+    }
+
+    // Draw 6 columns of rainbow bricks at x = 25..30
+    static const uint32_t BRICK_COLS[BREAKOUT_COLS] = {
+      RGBW32(0, 230, 60, 0),    // Green
+      RGBW32(180, 255, 0, 0),   // Lime
+      RGBW32(255, 210, 0, 0),   // Yellow
+      RGBW32(255, 110, 0, 0),   // Orange
+      RGBW32(255, 25, 50, 0),   // Red
+      RGBW32(190, 0, 255, 0)    // Purple
+    };
+
+    for (uint8_t c = 0; c < BREAKOUT_COLS; c++) {
+      for (uint8_t r = 0; r < BREAKOUT_ROWS; r++) {
+        if (breakoutBricks[c] & (1 << r)) {
+          setMatrixPixel(25 + c, r, BRICK_COLS[c]);
+        }
+      }
+    }
+
+    // Draw Ball
+    if (!breakoutGameOver) {
+      uint8_t bx = constrain((int)(breakoutBallX + 0.5f), 0, MATRIX_W - 1);
+      uint8_t by = constrain((int)(breakoutBallY + 0.5f), 0, MATRIX_H - 1);
+      setMatrixPixel(bx, by, RGBW32(255, 255, 255, 0));
+    }
+  }
+
+  // --- BLE Callbacks ---
+  class ClientCallbacks : public NimBLEClientCallbacks {
+    void onConnect(NimBLEClient* client) override {
+      client->updateConnParams(12, 24, 0, 60);
+    }
+    void onDisconnect(NimBLEClient* /*client*/) override {
+      if (g_xboxUsermod) {
+        g_xboxUsermod->onBleDisconnected();
+      }
+    }
+    uint32_t onPassKeyRequest() override { return 0; }
+    bool onConfirmPIN(uint32_t /*pin*/) override { return true; }
+  };
+
+  class AdvertisedCallbacks : public NimBLEAdvertisedDeviceCallbacks {
+    void onResult(NimBLEAdvertisedDevice* advertisedDevice) override {
+      if (!g_xboxUsermod) return;
+      g_xboxUsermod->onDeviceFound(advertisedDevice);
+    }
+  };
+
+  ClientCallbacks clientCbs;
+  AdvertisedCallbacks advCbs;
+
+  static void notifyCallback(NimBLERemoteCharacteristic* /*pChar*/, uint8_t* pData, size_t length, bool /*isNotify*/) {
+    if (!g_xboxUsermod || length < 15) return;
+    XboxBleReport rep = {32768, 32768, 32768, 32768, 0, 0, 0, 0, 0, 0};
+    memcpy(&rep, pData, min(length, sizeof(XboxBleReport)));
+    g_xboxUsermod->latestReport = rep;
+    g_xboxUsermod->hasNewReport = true;
+  }
+
+  static void scanEndedCallback(NimBLEScanResults /*results*/) {
+    if (g_xboxUsermod) {
+      g_xboxUsermod->isScanning = false;
+    }
+  }
+
+  bool isXboxController(NimBLEAdvertisedDevice* dev) {
+    String name = dev->getName().c_str();
+    name.toLowerCase();
+    if (name.indexOf("xbox") >= 0) return true;
+    if (dev->isAdvertisingService(SERVICE_HID_UUID) && dev->getAppearance() == 0x03C4) {
+      return true;
+    }
+    return false;
+  }
+
+  void onDeviceFound(NimBLEAdvertisedDevice* dev) {
+    String addr = dev->getAddress().toString().c_str();
+    bool matchesTarget = (targetMac.length() > 0 && addr.equalsIgnoreCase(targetMac));
+    bool matchesXbox = isXboxController(dev);
+
+    if (!matchesTarget && !matchesXbox) return;
+
+    bool seen = false;
+    for (auto& p : discoveredPads) {
+      if (p.address.equalsIgnoreCase(addr)) {
+        p.rssi = dev->getRSSI();
+        p.advCopy = *dev;
+        p.hasAdv = true;
+        if (dev->getName().length() > 0) p.name = dev->getName().c_str();
+        seen = true;
+        break;
+      }
+    }
+    if (!seen && discoveredPads.size() < 8) {
+      ScannedPad pad;
+      pad.name = dev->getName().length() ? dev->getName().c_str() : "Xbox Wireless Controller";
+      pad.address = addr;
+      pad.rssi = dev->getRSSI();
+      pad.advCopy = *dev;
+      pad.hasAdv = true;
+      discoveredPads.push_back(pad);
+    }
+
+    if (!connected && !shouldConnect && !isConnecting && (matchesTarget || (autoConnectAny && targetMac.length() == 0 && matchesXbox))) {
+      NimBLEDevice::getScan()->stop();
+      isScanning = false;
+      if (targetDevice) delete targetDevice;
+      targetDevice = new NimBLEAdvertisedDevice(*dev);
+      shouldConnect = true;
+    }
+  }
+
+  void onBleDisconnected() {
+    connected = false;
+    connectedName = "";
+    connectedMac = "";
+    hasNewReport = false;
+  }
+
+  void ensureBleInitialized() {
+    if (bleInitialized) return;
+    bleInitialized = true;
+    // ESP32-S3 requires WiFi modem sleep (WIFI_PS_MIN_MODEM) enabled whenever both WiFi and BLE are active
+    noWifiSleep = false;
+    WiFi.setSleep(true);
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    NimBLEDevice::init("WLED-Xbox-Host");
+    NimBLEDevice::setSecurityAuth(true, false, true);
+    NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+    NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+  }
+
+  void startScan(bool clearList = false) {
+    if (!enabled || isScanning || isConnecting) return;
+    ensureBleInitialized();
+    if (clearList) discoveredPads.clear();
+
+    NimBLEScan* pScan = NimBLEDevice::getScan();
+    pScan->clearResults();
+    pScan->setAdvertisedDeviceCallbacks(&advCbs, false);
+    // Wi-Fi friendly 20% BLE scan duty cycle (20ms window / 100ms interval) so WLED App stays snappy
+    pScan->setInterval(100);
+    pScan->setWindow(20);
+    pScan->setActiveScan(true);
+    isScanning = true;
+    lastScanAttemptMs = millis();
+    pScan->start(scanDurationSec, scanEndedCallback, false);
+  }
+
+  static void bleConnectTask(void* param) {
+    XboxBleUsermod* self = static_cast<XboxBleUsermod*>(param);
+    if (self) {
+      self->connectToController();
+      self->isConnecting = false;
+    }
+    vTaskDelete(nullptr);
+  }
+
+  void launchConnectAsync() {
+    if (isConnecting || !targetDevice) return;
+    if (millis() - lastConnectAttemptMs < 3500) return;
+    lastConnectAttemptMs = millis();
+    isConnecting = true;
+    if (xTaskCreatePinnedToCore(bleConnectTask, "xbox_ble_conn", 6144, this, 1, nullptr, 0) != pdPASS) {
+      isConnecting = false;
+    }
+  }
+
+  bool connectToController() {
+    if (!targetDevice) return false;
+    ensureBleInitialized();
+
+    if (isScanning) {
+      NimBLEDevice::getScan()->stop();
+      isScanning = false;
+    }
+
+    // Reuse existing client or cleanly delete stale client (ESP32-S3 SDK has CONFIG_BT_NIMBLE_MAX_CONNECTIONS == 1!)
+    pClient = NimBLEDevice::getClientByPeerAddress(targetDevice->getAddress());
+    if (!pClient) {
+      pClient = NimBLEDevice::getDisconnectedClient();
+    }
+    if (!pClient && NimBLEDevice::getClientListSize() >= NIMBLE_MAX_CONNECTIONS) {
+      auto* clients = NimBLEDevice::getClientList();
+      if (clients && !clients->empty()) {
+        NimBLEClient* stale = clients->front();
+        if (stale) {
+          if (stale->isConnected()) stale->disconnect();
+          NimBLEDevice::deleteClient(stale);
+        }
+      }
+    }
+    if (!pClient) {
+      pClient = NimBLEDevice::createClient();
+      if (!pClient) return false;
+    }
+
+    pClient->setClientCallbacks(&clientCbs, false);
+    pClient->setConnectionParams(12, 24, 0, 60);
+    pClient->setConnectTimeout(4);
+
+    if (!pClient->connect(targetDevice)) {
+      NimBLEDevice::deleteClient(pClient);
+      pClient = nullptr;
+      return false;
+    }
+
+    if (!pClient->secureConnection()) {
+      pClient->disconnect();
+      NimBLEDevice::deleteClient(pClient);
+      pClient = nullptr;
+      return false;
+    }
+
+    NimBLERemoteService* pHidSvc = pClient->getService(SERVICE_HID_UUID);
+    if (!pHidSvc) {
+      pClient->disconnect();
+      NimBLEDevice::deleteClient(pClient);
+      pClient = nullptr;
+      return false;
+    }
+
+    bool subscribed = false;
+    const std::vector<NimBLERemoteCharacteristic*>* pChars = pHidSvc->getCharacteristics(true);
+    if (pChars) {
+      for (auto* pChar : *pChars) {
+        if (pChar->getUUID().equals(CHAR_REPORT_UUID) && pChar->canNotify()) {
+          if (pChar->subscribe(true, notifyCallback, true)) {
+            subscribed = true;
+          }
+        }
+      }
+    }
+
+    if (!subscribed) {
+      pClient->disconnect();
+      NimBLEDevice::deleteClient(pClient);
+      pClient = nullptr;
+      return false;
+    }
+
+    NimBLERemoteService* pBatSvc = pClient->getService(SERVICE_BATTERY_UUID);
+    if (pBatSvc) {
+      NimBLERemoteCharacteristic* pBatChar = pBatSvc->getCharacteristic(CHAR_BATTERY_UUID);
+      if (pBatChar && pBatChar->canRead()) {
+        batteryLevel = pBatChar->readValue<uint8_t>();
+      }
+    }
+
+    connected = true;
+    connectedMac = targetDevice->getAddress().toString().c_str();
+    connectedName = targetDevice->getName().length() ? targetDevice->getName().c_str() : "Xbox Controller";
+    if (!targetMac.equalsIgnoreCase(connectedMac)) {
+      targetMac = connectedMac;
+      configNeedsWrite = true;
+    }
+    return true;
+  }
+
+  void processSnakeInput(const XboxBleReport& rep, uint8_t pressedLo, uint8_t pressedHi) {
+    if (pressedLo & 0x01) {
+      if (snakeGameOver) resetSnakeGame();
+      else snakePaused = !snakePaused;
+    }
+    if (pressedLo & 0x02) {
+      activeMode = MODE_WLED;
+      strip.trigger();
+      return;
+    }
+    if (pressedLo & 0x08) snakeWallWrap = !snakeWallWrap;
+    if (pressedLo & 0x10) resetSnakeGame();
+    if (pressedHi & 0x08) snakePaused = !snakePaused;
+
+    switch (rep.dpad) {
+      case 1: queueSnakeDirection(DIR_UP);    break;
+      case 3: queueSnakeDirection(DIR_RIGHT); break;
+      case 5: queueSnakeDirection(DIR_DOWN);  break;
+      case 7: queueSnakeDirection(DIR_LEFT);  break;
+    }
+
+    int32_t dx = (int32_t)rep.lx - 32768;
+    int32_t dy = (int32_t)rep.ly - 32768;
+    if (abs(dx) > deadzone || abs(dy) > deadzone) {
+      if (abs(dx) > abs(dy)) {
+        queueSnakeDirection(dx > 0 ? DIR_RIGHT : DIR_LEFT);
+      } else {
+        queueSnakeDirection(dy > 0 ? DIR_DOWN : DIR_UP);
+      }
+    }
+
+    uint16_t scoreSpeedup = min((uint16_t)70, (uint16_t)(snakeScore * 3));
+    uint16_t normalTick = max((uint16_t)55, (uint16_t)(baseSnakeIntervalMs - scoreSpeedup));
+    if (rep.rt > 40) {
+      currentSnakeIntervalMs = map(rep.rt, 40, 1023, normalTick, 35);
+    } else {
+      currentSnakeIntervalMs = normalTick;
+    }
+  }
+
+  void processTetrisInput(const XboxBleReport& rep, uint8_t pressedLo, uint8_t pressedHi) {
+    if (pressedHi & 0x08) {
+      if (tetrisGameOver) resetTetrisGame();
+      else tetrisPaused = !tetrisPaused;
+    }
+    if (pressedLo & 0x10) {
+      resetTetrisGame();
+      return;
+    }
+    if (pressedLo & 0x40) tetrisVerticalHold = !tetrisVerticalHold;
+    if (pressedLo & 0x80) {
+      activeMode = MODE_WLED;
+      strip.trigger();
+      return;
+    }
+
+    if (tetrisGameOver) {
+      if (pressedLo & 0x01) resetTetrisGame();
+      return;
+    }
+    if (tetrisPaused) return;
+
+    if (pressedLo & 0x01) rotateTetrisPiece(1);
+    if (pressedLo & 0x02) rotateTetrisPiece(-1);
+    if (pressedLo & 0x08) {
+      while (!tetrisCheckCollision(curPieceX, curPieceY + 1, curRotation)) {
+        curPieceY++;
+      }
+      lockTetrisPieceAndClearLines();
+      lastTetrisFallMs = millis();
+      return;
+    }
+
+    int8_t moveCol = 0;
+    bool softDrop = false;
+    bool dpadNew = (rep.dpad != prevReport.dpad && rep.dpad != 0);
+    uint32_t now = millis();
+    bool stickReady = (now - lastTetrisMoveMs >= 115);
+
+    int32_t dx = (int32_t)rep.lx - 32768;
+    int32_t dy = (int32_t)rep.ly - 32768;
+
+    if (!tetrisVerticalHold) {
+      if (dpadNew) {
+        if (rep.dpad == 1) moveCol = -1;
+        if (rep.dpad == 5) moveCol = +1;
+      } else if (stickReady && abs(dy) > deadzone) {
+        moveCol = (dy > 0) ? +1 : -1;
+        lastTetrisMoveMs = now;
+      }
+      if (rep.dpad == 3 || dx > (int32_t)deadzone || rep.rt > 80) softDrop = true;
+    } else {
+      if (dpadNew) {
+        if (rep.dpad == 7) moveCol = -1;
+        if (rep.dpad == 3) moveCol = +1;
+      } else if (stickReady && abs(dx) > deadzone) {
+        moveCol = (dx > 0) ? +1 : -1;
+        lastTetrisMoveMs = now;
+      }
+      if (rep.dpad == 5 || dy > (int32_t)deadzone || rep.rt > 80) softDrop = true;
+    }
+
+    if (moveCol != 0 && !tetrisCheckCollision(curPieceX + moveCol, curPieceY, curRotation)) {
+      curPieceX += moveCol;
+    }
+
+    if (softDrop && (now - lastTetrisFallMs >= 55)) {
+      lastTetrisFallMs = now;
+      stepTetrisGame();
+    }
+  }
+
+  void processPongInput(const XboxBleReport& rep, uint8_t pressedLo, uint8_t pressedHi) {
+    if (pressedLo & 0x01 || pressedHi & 0x08) {
+      if (pongGameOver) resetPongGame();
+      else pongPaused = !pongPaused;
+    }
+    if (pressedLo & 0x02) {
+      activeMode = MODE_WLED;
+      strip.trigger();
+      return;
+    }
+    // X Button: Toggle 1-Player vs AI or 2-Player (Left Stick vs Right Stick)
+    if (pressedLo & 0x08) {
+      pongTwoPlayer = !pongTwoPlayer;
+    }
+    if (pressedLo & 0x10) {
+      resetPongGame();
+      return;
+    }
+
+    uint32_t now = millis();
+    if (now - lastPongPaddleMs >= 55) {
+      lastPongPaddleMs = now;
+      int32_t ldy = (int32_t)rep.ly - 32768;
+      if (rep.dpad == 1 || ldy < -(int32_t)deadzone) {
+        if (pongLeftY > 0) pongLeftY--;
+      } else if (rep.dpad == 5 || ldy > (int32_t)deadzone) {
+        if (pongLeftY < (MATRIX_H - PONG_PADDLE_H)) pongLeftY++;
+      }
+
+      if (pongTwoPlayer) {
+        int32_t rdy = (int32_t)rep.ry - 32768;
+        if (rdy < -(int32_t)deadzone && pongRightY > 0) pongRightY--;
+        else if (rdy > (int32_t)deadzone && pongRightY < (MATRIX_H - PONG_PADDLE_H)) pongRightY++;
+      }
+    }
+  }
+
+  void processBreakoutInput(const XboxBleReport& rep, uint8_t pressedLo, uint8_t pressedHi) {
+    if (pressedLo & 0x01 || pressedHi & 0x08) {
+      if (breakoutGameOver) resetBreakoutGame();
+      else breakoutPaused = !breakoutPaused;
+    }
+    if (pressedLo & 0x02) {
+      activeMode = MODE_WLED;
+      strip.trigger();
+      return;
+    }
+    if (pressedLo & 0x10) {
+      resetBreakoutGame();
+      return;
+    }
+
+    uint32_t now = millis();
+    if (now - lastBreakoutPaddleMs >= 50) {
+      lastBreakoutPaddleMs = now;
+      int32_t ldy = (int32_t)rep.ly - 32768;
+      if (rep.dpad == 1 || rep.dpad == 7 || ldy < -(int32_t)deadzone) {
+        if (breakoutPaddleY > 0) breakoutPaddleY--;
+      } else if (rep.dpad == 5 || rep.dpad == 3 || ldy > (int32_t)deadzone) {
+        if (breakoutPaddleY < (MATRIX_H - BREAKOUT_PADDLE_H)) breakoutPaddleY++;
+      }
+    }
+  }
+
+  void processControllerReport() {
+    XboxBleReport rep = latestReport;
+    hasNewReport = false;
+    bool stateChanged = false;
+
+    uint8_t pressedLo = rep.buttonsLo & ~prevReport.buttonsLo;
+    uint8_t pressedHi = rep.buttonsHi & ~prevReport.buttonsHi;
+
+    // View / Back Button (Hi Bit 2): Cycle Modes -> WLED -> Snake -> Tetris -> Pong -> Breakout -> WLED
+    if (pressedHi & 0x04) {
+      if (activeMode == MODE_WLED) {
+        activeMode = MODE_SNAKE;
+        if (bri == 0) bri = 128;
+        resetSnakeGame();
+      } else if (activeMode == MODE_SNAKE) {
+        activeMode = MODE_TETRIS;
+        if (bri == 0) bri = 128;
+        resetTetrisGame();
+      } else if (activeMode == MODE_TETRIS) {
+        activeMode = MODE_PONG;
+        if (bri == 0) bri = 128;
+        resetPongGame();
+      } else if (activeMode == MODE_PONG) {
+        activeMode = MODE_BREAKOUT;
+        if (bri == 0) bri = 128;
+        resetBreakoutGame();
+      } else {
+        activeMode = MODE_WLED;
+      }
+      prevReport = rep;
+      colorUpdated(CALL_MODE_DIRECT_CHANGE);
+      return;
+    }
+
+    if (activeMode == MODE_SNAKE) {
+      processSnakeInput(rep, pressedLo, pressedHi);
+      prevReport = rep;
+      return;
+    }
+    if (activeMode == MODE_TETRIS) {
+      processTetrisInput(rep, pressedLo, pressedHi);
+      prevReport = rep;
+      return;
+    }
+    if (activeMode == MODE_PONG) {
+      processPongInput(rep, pressedLo, pressedHi);
+      prevReport = rep;
+      return;
+    }
+    if (activeMode == MODE_BREAKOUT) {
+      processBreakoutInput(rep, pressedLo, pressedHi);
+      prevReport = rep;
+      return;
+    }
+
+    // --- Normal WLED Lighting Mode ---
+    Segment& seg = strip.getMainSegment();
+    if (pressedLo & 0x01) {
+      toggleOnOff();
+      stateChanged = true;
+    }
+    if (pressedLo & 0x02) {
+      effectCurrent = FX_MODE_STATIC;
+      seg.setMode(FX_MODE_STATIC);
+      seg.setColor(0, RGBW32(255, 200, 160, 0));
+      stateChanged = true;
+    }
+    if (pressedLo & 0x08) {
+      effectPalette = random(1, getPaletteCount());
+      seg.setPalette(effectPalette);
+      stateChanged = true;
+    }
+    if (pressedLo & 0x10) {
+      effectCurrent = random(0, strip.getModeCount());
+      seg.setMode(effectCurrent);
+      stateChanged = true;
+    }
+    if (pressedLo & 0x40) {
+      applyPreset(currentPreset > 1 ? currentPreset - 1 : 1);
+    }
+    if (pressedLo & 0x80) {
+      applyPreset(currentPreset + 1);
+    }
+
+    if (pressedHi & 0x08) {
+      nightlightActive = !nightlightActive;
+      stateChanged = true;
+    }
+
+    if (rep.dpad != prevReport.dpad && rep.dpad != 0) {
+      switch (rep.dpad) {
+        case 1:
+          effectCurrent = (effectCurrent + 1) % strip.getModeCount();
+          seg.setMode(effectCurrent);
+          stateChanged = true;
+          break;
+        case 5:
+          effectCurrent = (effectCurrent == 0) ? (strip.getModeCount() - 1) : (effectCurrent - 1);
+          seg.setMode(effectCurrent);
+          stateChanged = true;
+          break;
+        case 3:
+          effectPalette = (effectPalette + 1) % getPaletteCount();
+          seg.setPalette(effectPalette);
+          stateChanged = true;
+          break;
+        case 7:
+          effectPalette = (effectPalette == 0) ? (getPaletteCount() - 1) : (effectPalette - 1);
+          seg.setPalette(effectPalette);
+          stateChanged = true;
+          break;
+      }
+    }
+
+    uint32_t now = millis();
+    if (now - lastInputApplyMs >= 40) {
+      lastInputApplyMs = now;
+
+      int32_t dx = (int32_t)rep.lx - 32768;
+      int32_t dy = (int32_t)rep.ly - 32768;
+      uint32_t mag = sqrt(dx * dx + dy * dy);
+      if (mag > deadzone) {
+        float angle = atan2((float)dy, (float)dx);
+        if (angle < 0) angle += 2.0f * PI;
+        uint8_t hue = (uint8_t)((angle / (2.0f * PI)) * 255.0f);
+        uint8_t sat = (uint8_t)constrain((mag * 255) / 32767, 0, 255);
+        CRGB rgb = CHSV(hue, sat, 255);
+        seg.setColor(0, RGBW32(rgb.r, rgb.g, rgb.b, 0));
+        stateChanged = true;
+      }
+
+      int32_t rdy = 32768 - (int32_t)rep.ry;
+      if (abs(rdy) > deadzone) {
+        int16_t delta = (rdy > 0) ? map(rdy, deadzone, 32768, 1, 10)
+                                  : -map(-rdy, deadzone, 32768, 1, 10);
+        bri = constrain((int16_t)bri + delta, 1, 255);
+        stateChanged = true;
+      }
+
+      if (rep.lt > 30) {
+        effectSpeed = map(rep.lt, 30, 1023, 0, 255);
+        seg.speed = effectSpeed;
+        stateChanged = true;
+      }
+
+      if (rep.rt > 30) {
+        effectIntensity = map(rep.rt, 30, 1023, 0, 255);
+        seg.intensity = effectIntensity;
+        stateChanged = true;
+      }
+    }
+
+    prevReport = rep;
+    if (stateChanged) {
+      colorUpdated(CALL_MODE_DIRECT_CHANGE);
+    }
+  }
+
+public:
+  void setup() override {
+    g_xboxUsermod = this;
+    if (!enabled) return;
+
+    resetSnakeGame();
+    resetTetrisGame();
+    resetPongGame();
+    resetBreakoutGame();
+  }
+
+  void loop() override {
+    if (!enabled || strip.isUpdating()) return;
+
+    // Keep WiFi modem sleep enabled whenever BLE is active so WLED's handleConnection() doesn't call WiFi.setSleep(false)
+    if (bleInitialized && noWifiSleep) {
+      noWifiSleep = false;
+      WiFi.setSleep(true);
+    }
+
+    // Defer NimBLE stack init and BLE operations to the main loop (never inside AsyncTCP HTTP callback!)
+    if (!bleInitialized && millis() > 3000) {
+      if (pendingScanRequest || (autoConnectSaved && targetMac.length() > 0) || autoConnectAny) {
+        ensureBleInitialized();
+      }
+    }
+
+    if (pendingDisconnect && !isConnecting) {
+      pendingDisconnect = false;
+      if (pClient) {
+        if (pClient->isConnected()) pClient->disconnect();
+        NimBLEDevice::deleteClient(pClient);
+        pClient = nullptr;
+      }
+      connected = false;
+      connectedName = "";
+      connectedMac = "";
+    }
+
+    if (pendingClearBonds && !isConnecting) {
+      pendingClearBonds = false;
+      ensureBleInitialized();
+      if (pClient) {
+        if (pClient->isConnected()) pClient->disconnect();
+        NimBLEDevice::deleteClient(pClient);
+        pClient = nullptr;
+      }
+      connected = false;
+      connectedName = "";
+      connectedMac = "";
+      targetMac = "";
+      NimBLEDevice::deleteAllBonds();
+      configNeedsWrite = true;
+    }
+
+    if (pendingConnectByMac && !isConnecting) {
+      pendingConnectByMac = false;
+      targetMac = pendingConnectMac;
+      if (pClient) {
+        if (pClient->isConnected()) pClient->disconnect();
+        NimBLEDevice::deleteClient(pClient);
+        pClient = nullptr;
+      }
+      connected = false;
+      bool foundCached = false;
+      for (auto& p : discoveredPads) {
+        if (p.address.equalsIgnoreCase(targetMac) && p.hasAdv) {
+          if (isScanning && bleInitialized) {
+            NimBLEDevice::getScan()->stop();
+            isScanning = false;
+          }
+          if (targetDevice) delete targetDevice;
+          targetDevice = new NimBLEAdvertisedDevice(p.advCopy);
+          shouldConnect = true;
+          foundCached = true;
+          break;
+        }
+      }
+      if (!foundCached) {
+        pendingClearList = false;
+        pendingScanRequest = true;
+      }
+    }
+
+    if (pendingScanRequest && !isConnecting) {
+      pendingScanRequest = false;
+      startScan(pendingClearList);
+      pendingClearList = false;
+    }
+
+    if (shouldConnect && !isConnecting) {
+      shouldConnect = false;
+      launchConnectAsync();
+    }
+
+    if (connected && hasNewReport) {
+      processControllerReport();
+    }
+
+    uint32_t now = millis();
+    if (activeMode == MODE_SNAKE) {
+      if (!snakePaused && !snakeGameOver && (now - lastSnakeStepMs >= currentSnakeIntervalMs)) {
+        lastSnakeStepMs = now;
+        stepSnakeGame();
+      }
+      strip.trigger();
+    } else if (activeMode == MODE_TETRIS) {
+      uint16_t levelSpeedup = min((uint16_t)300, (uint16_t)(tetrisLines * 12));
+      uint16_t fallInterval = max((uint16_t)110, (uint16_t)(baseTetrisFallMs - levelSpeedup));
+      if (!tetrisPaused && !tetrisGameOver && (now - lastTetrisFallMs >= fallInterval)) {
+        lastTetrisFallMs = now;
+        stepTetrisGame();
+      }
+      strip.trigger();
+    } else if (activeMode == MODE_PONG) {
+      if (!pongPaused && !pongGameOver && (now - lastPongStepMs >= 50)) {
+        lastPongStepMs = now;
+        stepPongGame();
+      }
+      strip.trigger();
+    } else if (activeMode == MODE_BREAKOUT) {
+      if (!breakoutPaused && !breakoutGameOver && (now - lastBreakoutStepMs >= 50)) {
+        lastBreakoutStepMs = now;
+        stepBreakoutGame();
+      }
+      strip.trigger();
+    }
+
+    if (!connected && !isScanning && !isConnecting && ((autoConnectSaved && targetMac.length() > 0) || autoConnectAny)) {
+      if (now - lastScanAttemptMs > scanIntervalMs) {
+        startScan(false);
+      }
+    }
+  }
+
+  void handleOverlayDraw() override {
+    if (!enabled) return;
+    switch (activeMode) {
+      case MODE_SNAKE:    renderSnakeOverlay();    break;
+      case MODE_TETRIS:   renderTetrisOverlay();   break;
+      case MODE_PONG:     renderPongOverlay();     break;
+      case MODE_BREAKOUT: renderBreakoutOverlay(); break;
+      default: break;
+    }
+  }
+
+  void addToJsonInfo(JsonObject& root) override {
+    JsonObject user = root["u"];
+    if (user.isNull()) user = root.createNestedObject("u");
+
+    // Keep Info modal ultra-light; full Xbox & Arcade UI lives in the dedicated Arcade main menu
+    JsonArray statusArr = user.createNestedArray("Xbox Controller");
+    if (!enabled) {
+      statusArr.add("Disabled");
+    } else if (connected) {
+      String msg = connectedName;
+      if (batteryLevel > 0) msg += " (" + String(batteryLevel) + "%)";
+      statusArr.add(msg);
+    } else if (isConnecting) {
+      statusArr.add("Connecting...");
+    } else if (isScanning) {
+      statusArr.add("Scanning BLE...");
+    } else if (targetMac.length() > 0) {
+      statusArr.add("Disconnected");
+    } else {
+      statusArr.add("Not Paired");
+    }
+  }
+
+  void addToJsonState(JsonObject& root) override {
+    JsonObject xbox = root.createNestedObject("xbox");
+    xbox["connected"] = (bool)connected;
+    xbox["scanning"] = (bool)isScanning;
+    xbox["connecting"] = (bool)isConnecting;
+    xbox["name"] = connectedName;
+    xbox["mac"] = connectedMac;
+    xbox["targetMac"] = targetMac;
+    xbox["battery"] = batteryLevel;
+    const char* modeNames[5] = {"wled", "snake", "tetris", "pong", "breakout"};
+    xbox["mode"] = modeNames[activeMode];
+    xbox["snakeScore"] = snakeScore;
+    xbox["snakeHigh"] = snakeHighScore;
+    xbox["tetrisScore"] = tetrisScore;
+    xbox["tetrisLines"] = tetrisLines;
+    xbox["tetrisHigh"] = tetrisHighScore;
+    xbox["pongLeft"] = pongScoreLeft;
+    xbox["pongRight"] = pongScoreRight;
+    xbox["breakoutScore"] = breakoutScore;
+    xbox["breakoutLives"] = breakoutLives;
+    xbox["breakoutHigh"] = breakoutHighScore;
+    xbox["wallWrap"] = snakeWallWrap;
+    xbox["tetrisVert"] = tetrisVerticalHold;
+    xbox["pong2p"] = pongTwoPlayer;
+
+    JsonArray pads = xbox.createNestedArray("pads");
+    for (size_t i = 0; i < discoveredPads.size(); i++) {
+      JsonObject po = pads.createNestedObject();
+      po["n"] = discoveredPads[i].name;
+      po["m"] = discoveredPads[i].address;
+      po["r"] = discoveredPads[i].rssi;
+    }
+  }
+
+  void readFromJsonState(JsonObject& root) override {
+    JsonObject xbox = root["xbox"];
+    if (xbox.isNull()) return;
+
+    if (xbox["scan"] | false) {
+      pendingClearList = true;
+      pendingScanRequest = true;
+    }
+
+    if (xbox["disconnect"] | false) {
+      pendingDisconnect = true;
+    }
+
+    if (xbox.containsKey("connect")) {
+      pendingConnectMac = xbox["connect"].as<String>();
+      pendingConnectByMac = true;
+    }
+
+    if (xbox["clear_bonds"] | false) {
+      pendingClearBonds = true;
+    }
+
+    if (xbox.containsKey("wallWrap")) {
+      snakeWallWrap = xbox["wallWrap"].as<bool>();
+      configNeedsWrite = true;
+    }
+    if (xbox.containsKey("tetrisVert")) {
+      tetrisVerticalHold = xbox["tetrisVert"].as<bool>();
+      configNeedsWrite = true;
+    }
+    if (xbox.containsKey("pong2p")) {
+      pongTwoPlayer = xbox["pong2p"].as<bool>();
+      configNeedsWrite = true;
+    }
+
+    if (xbox.containsKey("game")) {
+      String g = xbox["game"].as<String>();
+      if (g.equalsIgnoreCase("snake")) {
+        activeMode = MODE_SNAKE;
+        if (bri == 0) bri = 128;
+        resetSnakeGame();
+      } else if (g.equalsIgnoreCase("tetris")) {
+        activeMode = MODE_TETRIS;
+        if (bri == 0) bri = 128;
+        resetTetrisGame();
+      } else if (g.equalsIgnoreCase("pong")) {
+        activeMode = MODE_PONG;
+        if (bri == 0) bri = 128;
+        resetPongGame();
+      } else if (g.equalsIgnoreCase("breakout")) {
+        activeMode = MODE_BREAKOUT;
+        if (bri == 0) bri = 128;
+        resetBreakoutGame();
+      } else {
+        activeMode = MODE_WLED;
+      }
+    }
+  }
+
+  void addToConfig(JsonObject& root) override {
+    JsonObject top = root.createNestedObject("XboxBLE");
+    top["enabled"] = enabled;
+    top["autoConnectSaved"] = autoConnectSaved;
+    top["autoConnectAny"] = autoConnectAny;
+    top["targetMac"] = targetMac;
+    top["scanDurationSec"] = scanDurationSec;
+    top["deadzone"] = deadzone;
+    top["snakeSpeedMs"] = baseSnakeIntervalMs;
+    top["snakeWallWrap"] = snakeWallWrap;
+    top["tetrisVerticalHold"] = tetrisVerticalHold;
+    top["pongTwoPlayer"] = pongTwoPlayer;
+    top["serpentine8x32"] = customSerpentine;
+    top["columnMajor8x32"] = customColumnMajor;
+  }
+
+  bool readFromConfig(JsonObject& root) override {
+    JsonObject top = root["XboxBLE"];
+    if (top.isNull()) return false;
+
+    getJsonValue(top["enabled"], enabled);
+    getJsonValue(top["autoConnectSaved"], autoConnectSaved);
+    getJsonValue(top["autoConnectAny"], autoConnectAny);
+    getJsonValue(top["targetMac"], targetMac);
+    getJsonValue(top["scanDurationSec"], scanDurationSec);
+    getJsonValue(top["deadzone"], deadzone);
+    getJsonValue(top["snakeSpeedMs"], baseSnakeIntervalMs);
+    getJsonValue(top["snakeWallWrap"], snakeWallWrap);
+    getJsonValue(top["tetrisVerticalHold"], tetrisVerticalHold);
+    getJsonValue(top["pongTwoPlayer"], pongTwoPlayer);
+    getJsonValue(top["serpentine8x32"], customSerpentine);
+    getJsonValue(top["columnMajor8x32"], customColumnMajor);
+    return true;
+  }
+
+  uint16_t getId() override {
+    return 95;
+  }
+};

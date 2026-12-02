@@ -1,0 +1,213 @@
+diff --git a/wled00/data/index.css b/wled00/data/index.css
+index f1cab8f..89f396b 100644
+--- a/wled00/data/index.css
++++ b/wled00/data/index.css
+@@ -582,7 +582,7 @@ button {
+ 	float: right;
+ }
+ 
+-#info, #nodes {
++#info, #nodes, #arcade {
+ 	z-index: 4;
+ }
+ 
+diff --git a/wled00/data/index.htm b/wled00/data/index.htm
+index 09207f0..8c1dd3c 100644
+--- a/wled00/data/index.htm
++++ b/wled00/data/index.htm
+@@ -24,6 +24,7 @@
+ 			<button id="buttonSync" onclick="toggleSync()"><i class="icons">&#xe116;</i><p class="tab-label">Sync</p></button>
+ 			<button id="buttonSr" onclick="toggleLiveview()"><i class="icons">&#xe410;</i><p class="tab-label">Peek</p></button>
+ 			<button id="buttonI" onclick="toggleInfo()"><i class="icons">&#xe066;</i><p class="tab-label">Info</p></button>
++			<button id="buttonArcade" onclick="toggleArcade()"><svg viewBox="0 0 24 24" style="width:22px;height:22px;fill:currentColor;vertical-align:middle;margin:2px 0"><path d="M6.5 6h11A4.5 4.5 0 0 1 22 10.5c0 2.6-1 5.5-2.6 6.7-.9.7-2.1.5-2.9-.3l-1.9-1.9H9.4l-1.9 1.9c-.8.8-2 1-2.9.3C3 16 2 13.1 2 10.5A4.5 4.5 0 0 1 6.5 6zm.5 2.5v2H5v1.5h2v2h1.5v-2h2V10.5h-2v-2H7zm9.5.8a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2zm2.2 2.2a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2z"/></svg><p class="tab-label">Arcade</p></button>
+ 			<button id="buttonNodes" onclick="toggleNodes()"><i class="icons">&#xe22d;</i><p class="tab-label">Nodes</p></button>
+ 			<button onclick="window.location.href=getURL('/settings');"><i class="icons">&#xe0a2;</i><p class="tab-label">Config</p></button>
+ 			<button id="buttonPcm" onclick="togglePcMode(true)"><i class="icons">&#xe23d;</i><p class="tab-label">PC Mode</p></button>
+@@ -361,6 +362,35 @@
+ 	</div>
+ </div>
+ 
++<div id="arcade" class="modal">
++	<button class="btn btn-xs close" onclick="toggleArcade()"><i class="icons rot45">&#xe18a;</i></button>
++	<style>
++		#arcade .ac-wrap{max-width:440px;margin:0 auto;padding:6px 10px 24px;text-align:left}
++		#arcade .ac-title{text-align:center;font-size:20px;font-weight:700;margin:4px 0 12px}
++		#arcade .ac-card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:12px 14px;margin-bottom:12px}
++		#arcade .ac-hd{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;opacity:.8;margin-bottom:10px}
++		#arcade .ac-badge{padding:3px 9px;border-radius:12px;font-size:11px;font-weight:700;text-transform:none}
++		#arcade .ac-ok{background:#1b5e20;color:#80ff9b}
++		#arcade .ac-warn{background:#5c3d00;color:#ffd54f}
++		#arcade .ac-off{background:rgba(255,255,255,.12);color:#ccc}
++		#arcade .ac-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
++		#arcade .ac-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
++		#arcade .ac-btn{width:auto!important;height:auto!important;min-width:unset!important;max-width:none!important;flex:1;padding:10px 12px!important;margin:0!important;border-radius:11px!important;font-size:13px!important;font-weight:600;line-height:1.2!important;white-space:nowrap;cursor:pointer}
++		#arcade .ac-btn.pri{background:#0a84ff!important;color:#fff!important}
++		#arcade .ac-btn.act{background:#30d158!important;color:#000!important}
++		#arcade .ac-btn.dng{background:#ff453a!important;color:#fff!important}
++		#arcade .ac-pad{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(0,0,0,.22);margin-top:6px}
++		#arcade .ac-opt{display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid rgba(255,255,255,.08);font-size:13px}
++		#arcade .ac-opt:first-child{border-top:none;padding-top:0}
++		#arcade .ac-score{text-align:center;padding:8px;border-radius:10px;background:rgba(0,0,0,.25);margin-bottom:8px;font-size:14px}
++		#arcade .ac-help{font-size:12px;line-height:1.55;opacity:.85}
++	</style>
++	<div class="ac-wrap">
++		<div class="ac-title">Xbox BLE &amp; 8x32 Arcade</div>
++		<div id="acBody">Loading...</div>
++	</div>
++</div>
++
+ <div id="mlv2D" class="modal">
+ 	<div id="klv2D" style="width:100%; height:100%">Loading...</div>
+ </div>
+diff --git a/wled00/data/index.js b/wled00/data/index.js
+index da73a0e..34be7a1 100644
+--- a/wled00/data/index.js
++++ b/wled00/data/index.js
+@@ -1,6 +1,7 @@
+ //page js
+ var loc = false, locip, locproto = "http:";
+-var isOn = false, nlA = false, isLv = false, isInfo = false, isNodes = false, syncSend = false/*, syncTglRecv = true*/;
++var isOn = false, nlA = false, isLv = false, isInfo = false, isNodes = false, isArcade = false, syncSend = false/*, syncTglRecv = true*/;
++var arcadePoll = null, lastXbox = null;
+ var hasWhite = false, hasRGB = false, hasCCT = false, has2D = false;
+ var nlDur = 60, nlTar = 0;
+ var nlMode = false;
+@@ -1475,6 +1476,7 @@ function readState(s,command=false)
+ 	syncSend = s.udpn.send;
+ 	if (s.pl<0)	currentPreset = s.ps;
+ 	else currentPreset = s.pl;
++	if (s.xbox) { lastXbox = s.xbox; renderArcade(s.xbox); }
+ 
+ 	tr = s.transition;
+ 	gId('tt').value = tr/10;
+@@ -1876,6 +1878,7 @@ function toggleLiveview()
+ function toggleInfo()
+ {
+ 	if (isNodes) toggleNodes();
++	if (isArcade) toggleArcade();
+ 	if (isLv && isM) toggleLiveview();
+ 	isInfo = !isInfo;
+ 	if (isInfo) requestJson();
+@@ -1886,6 +1889,7 @@ function toggleInfo()
+ function toggleNodes()
+ {
+ 	if (isInfo) toggleInfo();
++	if (isArcade) toggleArcade();
+ 	if (isLv && isM) toggleLiveview();
+ 	isNodes = !isNodes;
+ 	if (isNodes) loadNodes();
+@@ -1893,6 +1897,114 @@ function toggleNodes()
+ 	gId('buttonNodes').className = (isNodes) ? "active":"";
+ }
+ 
++function toggleArcade()
++{
++	if (isInfo) toggleInfo();
++	if (isNodes) toggleNodes();
++	if (isLv && isM) toggleLiveview();
++	isArcade = !isArcade;
++	gId('arcade').style.transform = (isArcade) ? "translateY(0px)":"translateY(100%)";
++	gId('buttonArcade').className = (isArcade) ? "active":"";
++	if (isArcade) {
++		requestJson();
++		if (lastXbox) renderArcade(lastXbox);
++		if (!arcadePoll) arcadePoll = setInterval(() => { if (isArcade && lastXbox && (lastXbox.scanning || lastXbox.connecting || lastXbox.mode !== 'wled')) requestJson(); }, 1500);
++	} else if (arcadePoll) {
++		clearInterval(arcadePoll);
++		arcadePoll = null;
++	}
++}
++
++function xbCmd(obj)
++{
++	requestJson({xbox: obj});
++	setTimeout(() => { if (isArcade) requestJson(); }, 450);
++	setTimeout(() => { if (isArcade) requestJson(); }, 1600);
++}
++
++function renderArcade(x)
++{
++	var el = gId('acBody');
++	if (!el || !x) return;
++
++	var badgeCls = x.connected ? 'ac-ok' : ((x.scanning || x.connecting) ? 'ac-warn' : 'ac-off');
++	var badgeTxt = x.connected ? ('Connected' + (x.battery > 0 ? ' • ' + x.battery + '%' : ''))
++		: (x.connecting ? 'Connecting...' : (x.scanning ? 'Scanning BLE...' : 'Disconnected'));
++
++	var h = '<div class="ac-card"><div class="ac-hd"><span>Xbox Controller</span><span class="ac-badge ' + badgeCls + '">' + badgeTxt + '</span></div>';
++	if (x.connected) {
++		h += '<div style="font-size:13px;opacity:.9;margin-bottom:6px"><b>' + (x.name || 'Xbox Controller') + '</b><br><small style="opacity:.7">' + x.mac + '</small></div>';
++	} else if (x.targetMac) {
++		h += '<div style="font-size:12px;opacity:.75;margin-bottom:6px">Paired MAC: ' + x.targetMac + '</div>';
++	} else {
++		h += '<div style="font-size:12px;opacity:.75;margin-bottom:6px">Hold the Xbox Pair button until the logo flashes, then tap Scan BLE.</div>';
++	}
++
++	h += '<div class="ac-row">';
++	h += '<button class="btn ac-btn pri" onclick="xbCmd({scan:true})">' + (x.scanning ? 'Scanning...' : 'Scan BLE') + '</button>';
++	if (x.connected) h += '<button class="btn ac-btn" onclick="xbCmd({disconnect:true})">Disconnect</button>';
++	if (x.targetMac) h += '<button class="btn ac-btn dng" onclick="xbCmd({clear_bonds:true})">Forget Pad</button>';
++	h += '</div>';
++
++	if (x.pads && x.pads.length > 0) {
++		h += '<div style="margin-top:10px;font-size:11px;text-transform:uppercase;opacity:.65;font-weight:700">Discovered Controllers</div>';
++		for (var i = 0; i < x.pads.length; i++) {
++			var p = x.pads[i];
++			var isCur = x.connected && x.mac && x.mac.toLowerCase() === p.m.toLowerCase();
++			h += '<div class="ac-pad"><div><div style="font-size:13px;font-weight:600">' + p.n + '</div><div style="font-size:11px;opacity:.7">' + p.m + ' • ' + p.r + ' dBm</div></div>';
++			if (isCur) {
++				h += '<span class="ac-badge ac-ok">Active</span>';
++			} else {
++				h += '<button class="btn ac-btn pri" style="flex:0 0 auto;padding:7px 12px!important" onclick="xbCmd({connect:\'' + p.m + '\'})">Pair &amp; Connect</button>';
++			}
++			h += '</div>';
++		}
++	}
++	h += '</div>';
++
++	// 8x32 Matrix Arcade Card
++	h += '<div class="ac-card"><div class="ac-hd"><span>8x32 Matrix Arcade</span><span class="ac-badge ' + (x.mode !== 'wled' ? 'ac-ok' : 'ac-off') + '">' + (x.mode === 'wled' ? 'WLED Mode' : x.mode.toUpperCase()) + '</span></div>';
++	if (x.mode === 'snake') {
++		h += '<div class="ac-score"><b>SNAKE</b> &mdash; Score: <b>' + x.snakeScore + '</b> &nbsp;|&nbsp; Best: <b>' + (x.snakeHigh || 0) + '</b></div>';
++	} else if (x.mode === 'tetris') {
++		h += '<div class="ac-score"><b>TETRIS</b> &mdash; Score: <b>' + x.tetrisScore + '</b> &nbsp;|&nbsp; Lines: <b>' + (x.tetrisLines || 0) + '</b></div>';
++	} else if (x.mode === 'pong') {
++		h += '<div class="ac-score"><b>PONG</b> &mdash; <b>' + x.pongLeft + ' : ' + x.pongRight + '</b></div>';
++	} else if (x.mode === 'breakout') {
++		h += '<div class="ac-score"><b>BREAKOUT</b> &mdash; Score: <b>' + x.breakoutScore + '</b> &nbsp;|&nbsp; Lives: <b>' + (x.breakoutLives || 0) + '</b></div>';
++	}
++
++	h += '<div class="ac-grid">';
++	h += '<button class="btn ac-btn' + (x.mode === 'snake' ? ' act' : '') + '" onclick="xbCmd({game:\'snake\'})">Snake</button>';
++	h += '<button class="btn ac-btn' + (x.mode === 'tetris' ? ' act' : '') + '" onclick="xbCmd({game:\'tetris\'})">Tetris</button>';
++	h += '<button class="btn ac-btn' + (x.mode === 'pong' ? ' act' : '') + '" onclick="xbCmd({game:\'pong\'})">Pong</button>';
++	h += '<button class="btn ac-btn' + (x.mode === 'breakout' ? ' act' : '') + '" onclick="xbCmd({game:\'breakout\'})">Breakout</button>';
++	h += '</div>';
++
++	if (x.mode !== 'wled') {
++		h += '<div class="ac-row"><button class="btn ac-btn dng" onclick="xbCmd({game:\'off\'})">Exit Game (Return to WLED)</button></div>';
++	}
++	h += '</div>';
++
++	// Game Settings Card
++	h += '<div class="ac-card"><div class="ac-hd"><span>Game Settings</span></div>';
++	h += '<div class="ac-opt"><span>Snake Wall Wrap-Around</span><button class="btn ac-btn' + (x.wallWrap ? ' pri' : '') + '" style="flex:0 0 auto;padding:6px 12px!important" onclick="xbCmd({wallWrap:' + (!x.wallWrap) + '})">' + (x.wallWrap ? 'ON (Wrap)' : 'OFF (Walls)') + '</button></div>';
++	h += '<div class="ac-opt"><span>Tetris Orientation</span><button class="btn ac-btn' + (x.tetrisVert ? ' pri' : '') + '" style="flex:0 0 auto;padding:6px 12px!important" onclick="xbCmd({tetrisVert:' + (!x.tetrisVert) + '})">' + (x.tetrisVert ? 'Vertical 8x32' : 'Horizontal 32x8') + '</button></div>';
++	h += '<div class="ac-opt"><span>Pong Players</span><button class="btn ac-btn' + (x.pong2p ? ' pri' : '') + '" style="flex:0 0 auto;padding:6px 12px!important" onclick="xbCmd({pong2p:' + (!x.pong2p) + '})">' + (x.pong2p ? '2P (Dual-Stick)' : '1P vs AI') + '</button></div>';
++	h += '</div>';
++
++	// Quick Controls Guide
++	h += '<div class="ac-card"><div class="ac-hd"><span>Xbox Controls</span></div><div class="ac-help">';
++	h += '<b>View / Back:</b> Cycle WLED &rarr; Snake &rarr; Tetris &rarr; Pong &rarr; Breakout<br>';
++	h += '<b>WLED:</b> L-Stick Color • R-Stick Bri • LT/RT Speed/Int • D-Pad FX/Pal<br>';
++	h += '<b>Snake:</b> D-Pad/L-Stick Steer • RT Boost • A Pause/Retry • B Exit<br>';
++	h += '<b>Tetris:</b> A/B Rotate • X Hard Drop • LB Flip • RB Exit<br>';
++	h += '<b>Pong / Breakout:</b> L-Stick Paddle • X 2P Pong • A Pause/Retry • B Exit';
++	h += '</div></div>';
++
++	el.innerHTML = h;
++}
++
+ function makeSeg()
+ {
+ 	var ns = 0, ct = isM ? mw : ledCount;
