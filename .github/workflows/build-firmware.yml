@@ -12,12 +12,14 @@ jobs:
   unit-tests:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout WLED-Arcade
-        uses: actions/checkout@v4
+      - name: Checkout WLED-Arcade (SHA-256 compatible)
+        run: |
+          git clone "https://github.com/${{ github.repository }}.git" .
+          git checkout "${{ github.sha }}"
 
       - name: Compile & run C++ unit tests
         run: |
-          g++ -std=c++17 -Wall -Wextra -DWLED_ARCADE_UNIT_TEST -Itest -Isrc test/test_wled_arcade.cpp -o test_wled_arcade
+          g++ -std=c++14 -Wall -Wextra -DWLED_ARCADE_UNIT_TEST -Itest -Isrc test/test_wled_arcade.cpp -o test_wled_arcade
           ./test_wled_arcade
 
   build-firmware:
@@ -29,28 +31,28 @@ jobs:
           - env: esp32s3_16MB_opi_arcade
             base_env: esp32s3dev_16MB_opi
             extra_usermods: audioreactive
+            extra_ini: ""
             out_name: WLED_16.0.1_ESP32-S3_16MB_opi_Arcade.bin
           - env: esp32s3_8MB_opi_arcade
             base_env: esp32s3dev_8MB_opi
             extra_usermods: audioreactive
+            extra_ini: ""
             out_name: WLED_16.0.1_ESP32-S3_8MB_opi_Arcade.bin
           - env: esp32_4MB_arcade
             base_env: esp32dev
             extra_usermods: ""
+            extra_ini: "board_build.partitions = ${esp32.big_partitions}"
             out_name: WLED_16.0.1_ESP32_4MB_Arcade.bin
 
     steps:
-      - name: Checkout WLED-Arcade
-        uses: actions/checkout@v4
-        with:
-          path: WLED-Arcade
+      - name: Checkout WLED-Arcade (SHA-256 compatible)
+        run: |
+          git clone "https://github.com/${{ github.repository }}.git" WLED-Arcade
+          git -C WLED-Arcade checkout "${{ github.sha }}"
 
       - name: Checkout WLED v16.0.1
-        uses: actions/checkout@v4
-        with:
-          repository: Aircoookie/WLED
-          ref: v16.0.1
-          path: WLED
+        run: |
+          git clone --depth 1 --branch v16.0.1 https://github.com/Aircoookie/WLED.git WLED
 
       - name: Setup Node.js for WLED Web UI
         uses: actions/setup-node@v4
@@ -60,7 +62,7 @@ jobs:
       - name: Apply Arcade Main Menu UI patch & rebuild Web UI
         working-directory: WLED
         run: |
-          git apply ../WLED-Arcade/ui_patch/arcade-main-menu.patch
+          git apply --ignore-whitespace ../WLED-Arcade/ui_patch/arcade-main-menu.patch
           npm ci
           npm run build
 
@@ -76,11 +78,12 @@ jobs:
           cat << 'EOF' > platformio_override.ini
           [env:${{ matrix.env }}]
           extends = env:${{ matrix.base_env }}
+          ${{ matrix.extra_ini }}
           custom_usermods =
             ${{ matrix.extra_usermods }}
             wled-arcade = symlink://${{ github.workspace }}/WLED-Arcade
           build_flags =
-            ${env.${{ matrix.base_env }}.build_flags}
+            ${env:${{ matrix.base_env }}.build_flags}
             -D USERMOD_WLED_ARCADE
             -D CONFIG_BT_NIMBLE_ROLE_CENTRAL=1
             -D CONFIG_BT_NIMBLE_SM_SC=1
