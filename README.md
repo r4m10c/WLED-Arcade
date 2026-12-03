@@ -33,7 +33,7 @@ Direct **Xbox Wireless Controller (BLE HID)** + **8-in-1 8x32 Matrix Arcade** us
 ### Option 2: Compile Yourself into WLED v16
 ```bash
 git clone --depth 1 --branch v16.0.1 https://github.com/Aircoookie/WLED.git
-git clone https://github.com/<YOUR_GITHUB_USER>/WLED-Arcade.git
+git clone https://github.com/r4m10c/WLED-Arcade.git
 cd WLED
 
 # Optional (Recommended): Add the dedicated "Arcade" button & modal to WLED's top bar
@@ -44,7 +44,7 @@ npm ci && npm run build
 cp ../WLED-Arcade/examples/platformio_override.ini ./platformio_override.ini
 pio run -e esp32s3_16MB_opi_arcade
 ```
-*(Or in any existing WLED v16 `platformio_override.ini`, simply add `https://github.com/<YOUR_GITHUB_USER>/WLED-Arcade.git` under `custom_usermods`!)*
+*(Or in any existing WLED v16 `platformio_override.ini`, simply add `https://github.com/r4m10c/WLED-Arcade.git` under `custom_usermods`!)*
 
 ---
 
