@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.jpg" alt="WLED-Arcade — Xbox BLE 8-in-1 Matrix Arcade" width="100%">
+  <img src="assets/banner.png" alt="WLED-Arcade — Xbox BLE 8-in-1 Matrix Arcade" width="100%">
 </p>
 
 # WLED-Arcade
