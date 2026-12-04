@@ -918,6 +918,141 @@ public:
     EXPECT_EQ(restored.racerHighScore, (uint16_t)0, "resetHighs clears BrickRacer high");
     EXPECT_TRUE(configNeedsWrite, "resetHighs schedules config save");
   }
+
+  static void testXboxBleRumbleAndGameHaptics() {
+    NimBLEDevice::resetMock();
+    g_mockMillis = 30000;
+
+    // 1. Verify exact 8-byte Xbox BLE HID Output Report (Report ID 0x03) packing & >100 clamping
+    XboxBleUsermod::XboxRumbleCmd cmd = {120, 45, 30, 80, 14, 6, 1, 2};
+    uint8_t pkt[8] = {0};
+    XboxBleUsermod::buildXboxRumblePacket(cmd, pkt);
+    EXPECT_EQ(pkt[0], (uint8_t)0x0F, "Enable mask activates all 4 actuators (weak|strong|rt|lt)");
+    EXPECT_EQ(pkt[1], (uint8_t)30,   "Byte 1 = Left Trigger magnitude");
+    EXPECT_EQ(pkt[2], (uint8_t)80,   "Byte 2 = Right Trigger magnitude");
+    EXPECT_EQ(pkt[3], (uint8_t)100,  "Byte 3 = Strong motor clamped to 100");
+    EXPECT_EQ(pkt[4], (uint8_t)45,   "Byte 4 = Weak motor magnitude");
+    EXPECT_EQ(pkt[5], (uint8_t)14,   "Byte 5 = Duration (10ms units)");
+    EXPECT_EQ(pkt[6], (uint8_t)6,    "Byte 6 = Delay (10ms units)");
+    EXPECT_EQ(pkt[7], (uint8_t)1,    "Byte 7 = Loop count");
+
+    // 2. Connect mock Xbox controller -> auto-discovers Output Report 0x03 (2908 == {0x03,0x02}) & sends welcome rumble
+    XboxBleUsermod mod;
+    mod.setup();
+    NimBLEAdvertisedDevice dev;
+    dev.name = "Xbox Wireless Controller";
+    dev.addr = NimBLEAddress("aa:bb:cc:dd:ee:99");
+    mod.targetMac = "aa:bb:cc:dd:ee:99";
+    mod.onDeviceFound(&dev);
+    mod.loop();
+    EXPECT_TRUE(mod.connected, "Controller connected for rumble tests");
+    EXPECT_TRUE(mod.pRumbleChar != nullptr, "Discovered Xbox BLE HID Output Report 0x03 rumble characteristic");
+    // Flush queued welcome double-pulse via loop()
+    g_mockMillis += 100;
+    mod.loop();
+    EXPECT_EQ(mod.pClient->rumbleChar.writeCount, 1, "Welcome rumble sent once via Write Without Response");
+    EXPECT_TRUE(!mod.pClient->rumbleChar.lastWriteNeedResp, "Rumble uses non-blocking Write Without Response");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten.size(), (size_t)8, "Rumble payload is exactly 8 bytes");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[7], (uint8_t)1, "Welcome rumble is a double-pulse");
+
+    // 3. Snake: eating regular apple triggers crisp weak buzz; Golden Power-Up triggers stronger double-pulse
+    mod.activeMode = XboxBleUsermod::MODE_SNAKE;
+    mod.resetSnakeGame();
+    mod.foodPos = { (int8_t)(mod.snakeBody[0].x + 1), mod.snakeBody[0].y };
+    mod.stepSnakeGame();
+    g_mockMillis += 100;
+    EXPECT_TRUE(mod.flushPendingRumble(), "Snake apple bite triggers rumble");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[0], (uint8_t)0x01, "Apple bite uses weak motor only");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[4], (uint8_t)45,   "Apple bite weak power = 45");
+
+    mod.snakePowerUpActive = true;
+    mod.snakePowerUpBonus = 3;
+    mod.snakePowerUpSpawnMs = g_mockMillis;
+    mod.snakePowerUpPos = { (int8_t)(mod.snakeBody[0].x + 1), mod.snakeBody[0].y };
+    mod.foodPos = { 0, 0 };
+    mod.stepSnakeGame();
+    g_mockMillis += 100;
+    EXPECT_TRUE(mod.flushPendingRumble(), "Snake Golden Power-Up triggers rumble");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[0], (uint8_t)0x0F, "Golden Power-Up engages all 4 motors");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[7], (uint8_t)1,    "Golden Power-Up double-pulses");
+
+    // 4. Tetris: 4-line TETRIS triggers triple-pulse celebration
+    mod.activeMode = XboxBleUsermod::MODE_TETRIS;
+    mod.resetTetrisGame();
+    memset(mod.tetrisBoard, 0, sizeof(mod.tetrisBoard));
+    for (int r = 28; r < 32; r++) {
+      for (int c = 0; c < 8; c++) if (c != 2) mod.tetrisBoard[r][c] = 1;
+    }
+    mod.curPieceType = 0; // vertical I piece (rot 1 mask 0x2222 occupies col c=2 across 4 rows)
+    mod.curRotation = 1;
+    mod.curPieceX = 0;
+    mod.curPieceY = 28;
+    mod.lockTetrisPieceAndClearLines();
+    g_mockMillis += 100;
+    EXPECT_TRUE(mod.flushPendingRumble(), "4-line Tetris triggers rumble");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[7], (uint8_t)2, "4-line Tetris sends triple-pulse celebration");
+
+    // 5. Starfighter: laser triggers RT impulse trigger kick; EMP Bomb overrides with massive full-motor shockwave
+    mod.activeMode = XboxBleUsermod::MODE_STARFIGHTER;
+    mod.resetStarfighterGame();
+    mod.fireStarfighterLaser();
+    g_mockMillis += 100;
+    EXPECT_TRUE(mod.flushPendingRumble(), "Starfighter laser triggers RT impulse rumble");
+    EXPECT_TRUE((mod.pClient->rumbleChar.lastWritten[0] & 0x04) != 0, "Laser activates Right Trigger actuator");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[2], (uint8_t)40, "Laser RT recoil magnitude = 40");
+
+    // Priority override: queue subtle rumble then EMP bomb in same tick -> EMP bomb wins!
+    mod.queueRumble(10, 10, 4, 0, 0, 0, 0, 1);
+    mod.triggerStarfighterBomb();
+    EXPECT_TRUE(mod.flushPendingRumble(), "High-priority EMP bomb bypasses throttle and overrides weak rumble");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[3], (uint8_t)100, "EMP bomb fires 100% strong motor");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[1], (uint8_t)80,  "EMP bomb fires 80% LT impulse trigger");
+
+    // 6. Geo Dash: platform landing triggers tactile landing rumble synced with ripple
+    mod.activeMode = XboxBleUsermod::MODE_GEODASH;
+    mod.resetGeoDashGame();
+    for (uint8_t x = 0; x < 32; x++) { mod.dashSolid[x] = (1u << 7) | (1u << 5); mod.dashSpike[x] = 0; }
+    mod.dashY = 3.6f; mod.dashVY = 0.5f; mod.dashOnGround = false;
+    mod.stepGeoDashGame();
+    g_mockMillis += 100;
+    EXPECT_TRUE(mod.flushPendingRumble(), "Geo Dash platform landing triggers rumble alongside ripple");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[3], (uint8_t)30, "Geo Dash landing thump strong = 30");
+
+    // 7. Brick Racer: Nitro overtake triggers stronger rumble + RT rev
+    mod.activeMode = XboxBleUsermod::MODE_RACER;
+    mod.resetBrickRacerGame();
+    mod.racerTurbo = true;
+    mod.racerCars[0] = { true, -1, 1, 0, false };
+    mod.stepBrickRacerGame();
+    g_mockMillis += 100;
+    EXPECT_TRUE(mod.flushPendingRumble(), "Brick Racer Nitro overtake triggers rumble");
+    EXPECT_EQ(mod.pClient->rumbleChar.lastWritten[2], (uint8_t)45, "Nitro overtake engages RT rev = 45");
+
+    // 8. Disabling rumble silences all haptic events & persists in config; testRumble works when enabled
+    JsonObject rRoot;
+    JsonObject rXb = rRoot.createNestedObject("xbox");
+    rXb["rumble"] = false;
+    mod.readFromJsonState(rRoot);
+    EXPECT_TRUE(!mod.rumbleEnabled, "JSON rumble=false disables haptics");
+    int countBefore = mod.pClient->rumbleChar.writeCount;
+    mod.queueRumble(90, 90, 20, 0, 0, 0, 0, 3);
+    g_mockMillis += 100;
+    EXPECT_TRUE(!mod.flushPendingRumble(), "Disabled rumble sends nothing");
+    EXPECT_EQ(mod.pClient->rumbleChar.writeCount, countBefore, "Zero BLE writes while rumble disabled");
+
+    JsonObject cfgOut;
+    mod.addToConfig(cfgOut);
+    XboxBleUsermod reloaded;
+    reloaded.setup();
+    reloaded.readFromConfig(cfgOut);
+    EXPECT_TRUE(!reloaded.rumbleEnabled, "rumbleEnabled=false round-trips through WLED config");
+
+    rXb["rumble"] = true;
+    rXb["testRumble"] = true;
+    mod.readFromJsonState(rRoot);
+    g_mockMillis += 100;
+    EXPECT_TRUE(mod.flushPendingRumble(), "JSON testRumble fires haptic test pulse");
+  }
 };
 
 int main() {
@@ -933,6 +1068,7 @@ int main() {
   WledArcadeTestSuite::testGeoDashMechanics();
   WledArcadeTestSuite::testBrickRacerMechanics();
   WledArcadeTestSuite::testHighScorePersistenceAndReset();
+  WledArcadeTestSuite::testXboxBleRumbleAndGameHaptics();
   WledArcadeTestSuite::testScrollingMarqueeAndFont();
   WledArcadeTestSuite::testBleSingleClientReconnectAndCoex();
   WledArcadeTestSuite::testModeCyclingAndJsonSettings();

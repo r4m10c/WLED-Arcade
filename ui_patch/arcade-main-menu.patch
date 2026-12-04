@@ -65,7 +65,7 @@ index 09207f0..8d6d856 100644
  	<div id="klv2D" style="width:100%; height:100%">Loading...</div>
  </div>
 diff --git a/wled00/data/index.js b/wled00/data/index.js
-index da73a0e..89b0a50 100644
+index da73a0e..059613f 100644
 --- a/wled00/data/index.js
 +++ b/wled00/data/index.js
 @@ -1,6 +1,7 @@
@@ -101,7 +101,7 @@ index da73a0e..89b0a50 100644
  	if (isLv && isM) toggleLiveview();
  	isNodes = !isNodes;
  	if (isNodes) loadNodes();
-@@ -1893,6 +1897,155 @@ function toggleNodes()
+@@ -1893,6 +1897,159 @@ function toggleNodes()
  	gId('buttonNodes').className = (isNodes) ? "active":"";
  }
  
@@ -236,6 +236,10 @@ index da73a0e..89b0a50 100644
 +	h += '</select></div>';
 +	h += '<div class="ac-opt"><span>Tetris Orientation</span><button class="btn ac-btn' + (x.tetrisVert ? ' pri' : '') + '" style="flex:0 0 auto;padding:6px 12px!important" onclick="xbCmd({tetrisVert:' + (!x.tetrisVert) + '})">' + (x.tetrisVert ? 'Vertical 8x32' : 'Horizontal 32x8') + '</button></div>';
 +	h += '<div class="ac-opt"><span>Pong Players</span><button class="btn ac-btn' + (x.pong2p ? ' pri' : '') + '" style="flex:0 0 auto;padding:6px 12px!important" onclick="xbCmd({pong2p:' + (!x.pong2p) + '})">' + (x.pong2p ? '2P (Dual-Stick)' : '1P vs AI') + '</button></div>';
++	var rmbOn = (x.rumble !== false);
++	h += '<div class="ac-opt"><span>Controller Rumble</span><span style="display:flex;gap:6px">';
++	if (x.connected && rmbOn) h += '<button class="btn ac-btn" style="flex:0 0 auto;padding:6px 10px!important" onclick="xbCmd({testRumble:true})">Test</button>';
++	h += '<button class="btn ac-btn' + (rmbOn ? ' pri' : '') + '" style="flex:0 0 auto;padding:6px 12px!important" onclick="xbCmd({rumble:' + (!rmbOn) + '})">' + (rmbOn ? 'ON' : 'OFF') + '</button></span></div>';
 +	h += '</div>';
 +
 +	// Quick Controls Guide

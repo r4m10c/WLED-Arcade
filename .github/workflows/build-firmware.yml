@@ -12,10 +12,11 @@ jobs:
   unit-tests:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout WLED-Arcade (SHA-256 compatible)
+      - name: Checkout WLED-Arcade (SHA-256 & PR compatible)
         run: |
-          git clone "https://github.com/${{ github.repository }}.git" .
-          git checkout "${{ github.sha }}"
+          git clone --no-checkout "https://github.com/${{ github.repository }}.git" .
+          git fetch --depth 1 origin "${{ github.ref }}"
+          git checkout FETCH_HEAD
 
       - name: Compile & run C++ unit tests
         run: |
@@ -45,10 +46,11 @@ jobs:
             out_name: WLED_16.0.1_ESP32_4MB_Arcade.bin
 
     steps:
-      - name: Checkout WLED-Arcade (SHA-256 compatible)
+      - name: Checkout WLED-Arcade (SHA-256 & PR compatible)
         run: |
-          git clone "https://github.com/${{ github.repository }}.git" WLED-Arcade
-          git -C WLED-Arcade checkout "${{ github.sha }}"
+          git clone --no-checkout "https://github.com/${{ github.repository }}.git" WLED-Arcade
+          git -C WLED-Arcade fetch --depth 1 origin "${{ github.ref }}"
+          git -C WLED-Arcade checkout FETCH_HEAD
 
       - name: Checkout WLED v16.0.1
         run: |

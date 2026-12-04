@@ -4,7 +4,7 @@ Direct **Xbox Wireless Controller (BLE HID)** + **8-in-1 8x32 Matrix Arcade** us
 
 ## Highlights
 * **Dedicated "Arcade" Main Menu in WLED:** Native gamepad button right in WLED's top bar for BLE scanning, pairing, game launching, persistent **All-8 High Scores Leaderboard**, and game settings toggles.
-* **Native BLE Pairing (`NimBLE-Arduino`):** Scan, bond, and save your Xbox controller MAC directly from the WLED UI, with non-blocking background FreeRTOS connection and automatic ESP32-S3 Wi-Fi/BLE coexistence (`WIFI_PS_MIN_MODEM`).
+* **Native BLE Pairing & Haptic Rumble (`NimBLE-Arduino`):** Scan, bond, and save your Xbox controller MAC directly from the WLED UI, with non-blocking FreeRTOS connection, ESP32-S3 Wi-Fi/BLE coexistence (`WIFI_PS_MIN_MODEM`), and **context-aware BLE HID rumble + impulse trigger haptics** across all 8 games (toggleable in the Arcade menu).
 * **Full WLED Lighting Control:** Left Stick (360° Hue/Saturation), Right Stick (Brightness), LT/RT Triggers (Effect Speed/Intensity), D-Pad & Bumpers (Effects, Palettes, Presets), A/B/X/Y (Power, Warm White, Random Palette/Effect).
 * **8-in-1 8x32 Matrix Arcade (cycle anytime with View/Back button or Arcade UI):**
   * **Snake:** D-Pad/Left Stick steering, RT turbo boost, wall-wrap toggle (`X`), **6 selectable Snake Color Palettes** (`Rainbow`, `Neon Cyber`, `Inferno`, `Matrix Green`, `Ocean Ice`, or your **WLED Active Palette** via Arcade UI or `LB`/`RB`), timed **Golden Power-Ups** (random **+2 or +3** extra length & bonus points), and scrolling 5x7 `GAME OVER! SCORE:X` marquee.
