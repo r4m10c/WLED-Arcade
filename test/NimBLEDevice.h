@@ -51,15 +51,43 @@ public:
   virtual void onResult(NimBLEAdvertisedDevice*) {}
 };
 
+struct NimBLERemoteDescriptor {
+  NimBLEUUID uuid;
+  std::string rawVal;
+  NimBLEUUID getUUID() const { return uuid; }
+  std::string readValue() const { return rawVal; }
+};
+
 struct NimBLERemoteCharacteristic {
   NimBLEUUID uuid;
   bool notifyCap = true;
   bool readCap = true;
   uint8_t mockVal = 85;
+  bool writeCap = false;
+  bool writeNoRespCap = false;
+  NimBLERemoteDescriptor reportRefDesc{NimBLEUUID("2908"), std::string("\x01\x01", 2)};
+  bool hasReportRef = false;
+  int writeCount = 0;
+  std::vector<uint8_t> lastWritten;
+  bool lastWriteNeedResp = false;
+
   NimBLEUUID getUUID() const { return uuid; }
   bool canNotify() const { return notifyCap; }
   bool canRead() const { return readCap; }
+  bool canWrite() const { return writeCap; }
+  bool canWriteNoResponse() const { return writeNoRespCap; }
+  NimBLERemoteDescriptor* getDescriptor(const NimBLEUUID& u) {
+    if (hasReportRef && reportRefDesc.uuid.equals(u)) return &reportRefDesc;
+    return nullptr;
+  }
   bool subscribe(bool, void (*)(NimBLERemoteCharacteristic*, uint8_t*, size_t, bool), bool) { return true; }
+  bool writeValue(const uint8_t* data, size_t len, bool response = false) {
+    if (!data || len == 0) return false;
+    lastWritten.assign(data, data + len);
+    lastWriteNeedResp = response;
+    writeCount++;
+    return true;
+  }
   template <typename T> T readValue() const { return (T)mockVal; }
 };
 
@@ -81,11 +109,30 @@ public:
   NimBLEClientCallbacks* cbs = nullptr;
   NimBLERemoteService hidSvc;
   NimBLERemoteService batSvc;
-  NimBLERemoteCharacteristic reportChar{NimBLEUUID("2A4D"), true, false, 0};
-  NimBLERemoteCharacteristic batChar{NimBLEUUID("2A19"), false, true, 75};
+  NimBLERemoteCharacteristic reportChar;
+  NimBLERemoteCharacteristic rumbleChar;
+  NimBLERemoteCharacteristic batChar;
 
   NimBLEClient() {
+    reportChar.uuid = NimBLEUUID("2A4D");
+    reportChar.notifyCap = true;
+    reportChar.readCap = false;
+
+    rumbleChar.uuid = NimBLEUUID("2A4D");
+    rumbleChar.notifyCap = false;
+    rumbleChar.readCap = false;
+    rumbleChar.writeCap = true;
+    rumbleChar.writeNoRespCap = true;
+    rumbleChar.hasReportRef = true;
+    rumbleChar.reportRefDesc.rawVal = std::string("\x03\x02", 2); // Report ID 0x03, Type 0x02 (Output)
+
+    batChar.uuid = NimBLEUUID("2A19");
+    batChar.notifyCap = false;
+    batChar.readCap = true;
+    batChar.mockVal = 75;
+
     hidSvc.chars.push_back(&reportChar);
+    hidSvc.chars.push_back(&rumbleChar);
     batSvc.chars.push_back(&batChar);
   }
   void setClientCallbacks(NimBLEClientCallbacks* c, bool) { cbs = c; }

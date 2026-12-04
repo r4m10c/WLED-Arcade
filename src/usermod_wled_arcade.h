@@ -6,6 +6,7 @@
 // HID Over GATT (HOGP) UUIDs used by Xbox Wireless Controllers (BLE)
 static NimBLEUUID SERVICE_HID_UUID("1812");
 static NimBLEUUID CHAR_REPORT_UUID("2A4D");
+static NimBLEUUID DESC_REPORT_REF_UUID("2908");
 static NimBLEUUID SERVICE_BATTERY_UUID("180F");
 static NimBLEUUID CHAR_BATTERY_UUID("2A19");
 
@@ -94,6 +95,75 @@ private:
 
   NimBLEAdvertisedDevice* targetDevice = nullptr;
   NimBLEClient* pClient = nullptr;
+  NimBLERemoteCharacteristic* pRumbleChar = nullptr;
+
+  // Xbox BLE HID Haptic Rumble (Output Report ID 0x03 -> 8-byte GATT payload on 0x2A4D)
+  struct XboxRumbleCmd {
+    uint8_t strong;       // Left main heavy motor (0..100)
+    uint8_t weak;         // Right main high-freq motor (0..100)
+    uint8_t lt;           // Left impulse trigger (0..100)
+    uint8_t rt;           // Right impulse trigger (0..100)
+    uint8_t duration10ms; // Active pulse duration in 10ms increments
+    uint8_t delay10ms;    // Pause between repeated pulses in 10ms increments
+    uint8_t loops;        // Extra repeats (0 = single pulse, 1 = double pulse)
+    uint8_t priority;     // 1 = subtle, 2 = medium/reward, 3 = impact/game over
+  };
+
+  bool rumbleEnabled = true;
+  bool hasPendingRumble = false;
+  XboxRumbleCmd pendingRumble = {0, 0, 0, 0, 0, 0, 0, 0};
+  uint32_t lastRumbleSendMs = 0;
+
+  static void buildXboxRumblePacket(const XboxRumbleCmd& cmd, uint8_t out[8]) {
+    uint8_t lt     = (cmd.lt > 100) ? 100 : cmd.lt;
+    uint8_t rt     = (cmd.rt > 100) ? 100 : cmd.rt;
+    uint8_t strong = (cmd.strong > 100) ? 100 : cmd.strong;
+    uint8_t weak   = (cmd.weak > 100) ? 100 : cmd.weak;
+
+    uint8_t enable = 0;
+    if (weak > 0)   enable |= 0x01; // Bit 0: Right weak motor
+    if (strong > 0) enable |= 0x02; // Bit 1: Left strong motor
+    if (rt > 0)     enable |= 0x04; // Bit 2: Right impulse trigger
+    if (lt > 0)     enable |= 0x08; // Bit 3: Left impulse trigger
+
+    out[0] = enable;
+    out[1] = lt;
+    out[2] = rt;
+    out[3] = strong;
+    out[4] = weak;
+    out[5] = cmd.duration10ms;
+    out[6] = cmd.delay10ms;
+    out[7] = cmd.loops;
+  }
+
+  void queueRumble(uint8_t strong, uint8_t weak, uint8_t duration10ms,
+                   uint8_t lt = 0, uint8_t rt = 0, uint8_t delay10ms = 0,
+                   uint8_t loops = 0, uint8_t priority = 1) {
+    if (!rumbleEnabled || !connected) return;
+    if (!hasPendingRumble || priority >= pendingRumble.priority) {
+      pendingRumble = { strong, weak, lt, rt, duration10ms, delay10ms, loops, priority };
+      hasPendingRumble = true;
+    }
+  }
+
+  bool flushPendingRumble() {
+    if (!hasPendingRumble) return false;
+    if (!rumbleEnabled || !connected || !pRumbleChar || isConnecting) {
+      if (!rumbleEnabled || !connected) hasPendingRumble = false;
+      return false;
+    }
+    uint32_t now = millis();
+    // Avoid flooding BLE ATT TX queue on rapid events unless high-priority impact
+    if (pendingRumble.priority < 3 && lastRumbleSendMs != 0 && (now - lastRumbleSendMs < 35)) {
+      return false;
+    }
+    uint8_t pkt[8];
+    buildXboxRumblePacket(pendingRumble, pkt);
+    hasPendingRumble = false;
+    lastRumbleSendMs = now;
+    bool needResp = !pRumbleChar->canWriteNoResponse();
+    return pRumbleChar->writeValue(pkt, sizeof(pkt), needResp);
+  }
 
   volatile bool hasNewReport = false;
   XboxBleReport latestReport = {32768, 32768, 32768, 32768, 0, 0, 0, 0, 0, 0};
@@ -651,6 +721,7 @@ private:
       if (newHead.x < 0 || newHead.x >= MATRIX_W || newHead.y < 0 || newHead.y >= MATRIX_H) {
         snakeGameOver = true;
         gameOverAnimMs = millis();
+        queueRumble(90, 50, 35, 0, 0, 0, 0, 3);
         return;
       }
     }
@@ -664,6 +735,7 @@ private:
       if (snakeBody[i].x == newHead.x && snakeBody[i].y == newHead.y) {
         snakeGameOver = true;
         gameOverAnimMs = millis();
+        queueRumble(90, 50, 35, 0, 0, 0, 0, 3);
         return;
       }
     }
@@ -672,6 +744,7 @@ private:
       snakePendingGrowth++;
       snakeScore++;
       updateHighScore(snakeScore, snakeHighScore);
+      queueRumble(0, 45, 8, 0, 0, 0, 0, 1); // Crisp light bite tap
     }
 
     if (atePowerUp) {
@@ -679,6 +752,7 @@ private:
       snakePendingGrowth += bonus;
       snakeScore += bonus;
       updateHighScore(snakeScore, snakeHighScore);
+      queueRumble(55, 80, 10, 30, 30, 6, 1, 2); // Celebratory double-pulse + trigger shimmer
       snakePowerUpActive = false;
       snakePowerUpCooldown = (uint8_t)random(3, 6);
     }
@@ -827,6 +901,7 @@ private:
     if (tetrisCheckCollision(curPieceX, curPieceY, curRotation)) {
       tetrisGameOver = true;
       gameOverAnimMs = millis();
+      queueRumble(90, 45, 40, 0, 0, 0, 0, 3);
     }
   }
 
@@ -881,6 +956,13 @@ private:
       tetrisLines += cleared;
       tetrisScore += LINE_POINTS[min((uint8_t)4, cleared)];
       updateHighScore(tetrisScore, tetrisHighScore);
+      if (cleared >= 4) {
+        queueRumble(90, 100, 12, 50, 50, 6, 2, 3); // 4-line TETRIS triple celebration!
+      } else {
+        queueRumble((uint8_t)(40 + cleared * 15), 70, (uint8_t)(12 + cleared * 4), 0, 0, 0, 0, 2);
+      }
+    } else {
+      queueRumble(25, 35, 6, 0, 0, 0, 0, 1); // Subtle piece-lock click
     }
 
     spawnTetrisPiece();
@@ -1001,6 +1083,7 @@ private:
         pongBallVX = min(1.15f, (float)(fabs(pongBallVX) * 1.06f));
         float hitOffset = (pongBallY - (pongLeftY + 1.0f)); // -1..+1
         pongBallVY = constrain(pongBallVY + hitOffset * 0.25f, -0.75f, 0.75f);
+        queueRumble(30, 20, 6, 45, 0, 0, 0, 1); // Left grip + LT bounce
       }
     }
 
@@ -1011,6 +1094,7 @@ private:
         pongBallVX = -min(1.15f, (float)(fabs(pongBallVX) * 1.06f));
         float hitOffset = (pongBallY - (pongRightY + 1.0f));
         pongBallVY = constrain(pongBallVY + hitOffset * 0.25f, -0.75f, 0.75f);
+        queueRumble(0, 25, 5, 0, 30, 0, 0, 1); // Right grip + RT bounce
       }
     }
 
@@ -1028,7 +1112,9 @@ private:
         pongWinStreak = 0;
         pongGameOver = true;
         gameOverAnimMs = millis();
+        queueRumble(85, 40, 35, 0, 0, 0, 0, 3); // Match loss thud
       } else {
+        queueRumble(45, 55, 14, 0, 0, 0, 0, 2);
         servePongBall(1);
       }
     } else if (pongBallX >= MATRIX_W) {
@@ -1039,7 +1125,9 @@ private:
         flushHighScoresIfDirty();
         pongGameOver = true;
         gameOverAnimMs = millis();
+        queueRumble(60, 85, 14, 40, 40, 8, 1, 3); // Victory double-pulse
       } else {
+        queueRumble(35, 60, 12, 0, 0, 0, 0, 2);
         servePongBall(-1);
       }
     }
@@ -1143,6 +1231,7 @@ private:
         breakoutBallVX = fabs(breakoutBallVX);
         float offset = (breakoutBallY - (breakoutPaddleY + 1.0f));
         breakoutBallVY = constrain(breakoutBallVY + offset * 0.25f, -0.75f, 0.75f);
+        queueRumble(25, 30, 5, 0, 0, 0, 0, 1); // Paddle bounce tap
       }
     }
 
@@ -1164,10 +1253,13 @@ private:
           }
         }
         if (!anyLeft) {
+          queueRumble(65, 90, 14, 40, 40, 8, 1, 3); // Wave cleared celebration!
           refillBreakoutBricks();
           breakoutBallVX = min(1.05f, (float)(fabs(breakoutBallVX) * 1.12f));
           serveBreakoutBall();
           return;
+        } else {
+          queueRumble(15, 55, 6, 0, 25, 0, 0, 1); // Brick shatter pop
         }
       }
     }
@@ -1176,11 +1268,13 @@ private:
     if (breakoutBallX < 0.0f) {
       if (breakoutLives > 1) {
         breakoutLives--;
+        queueRumble(70, 35, 22, 0, 0, 0, 0, 2); // Life lost jolt
         serveBreakoutBall();
       } else {
         breakoutLives = 0;
         breakoutGameOver = true;
         gameOverAnimMs = millis();
+        queueRumble(95, 50, 40, 0, 0, 0, 0, 3); // Game Over heavy thud
       }
     }
   }
@@ -1306,11 +1400,13 @@ private:
     if (froggerLives > 1) {
       froggerLives--;
       froggerSplashUntilMs = millis() + 600;
+      queueRumble(85, 55, 28, 0, 0, 0, 0, 3); // Car squash / river splash jolt
       respawnFrog();
     } else {
       froggerLives = 0;
       froggerGameOver = true;
       gameOverAnimMs = millis();
+      queueRumble(95, 60, 40, 0, 0, 0, 0, 3); // Game Over heavy thud
     }
   }
 
@@ -1346,6 +1442,9 @@ private:
           froggerScore += 150;
           froggerLevel++;
           for (uint8_t i = 0; i < FROGGER_HOME_COUNT; i++) froggerHomes[i] = false;
+          queueRumble(75, 95, 14, 45, 45, 7, 1, 3); // All 4 Lily Pads wave victory surge!
+        } else {
+          queueRumble(40, 75, 10, 0, 0, 5, 1, 2); // Safe Lily Pad double-tap chime
         }
         updateHighScore(froggerScore, froggerHighScore);
         respawnFrog();
@@ -1503,6 +1602,7 @@ private:
         sfBullets[i].x = (float)(sfShipX + 1);
         sfBullets[i].y = sfShipY;
         lastSfFireMs = now;
+        queueRumble(0, 15, 4, 0, 40, 0, 0, 1); // Snappy RT impulse trigger laser recoil
         return true;
       }
     }
@@ -1523,6 +1623,7 @@ private:
     }
     sfWave = (uint8_t)(1 + (sfKills / 10));
     updateHighScore(sfScore, sfHighScore);
+    queueRumble(100, 100, 32, 80, 80, 0, 0, 3); // Massive EMP Shockwave!
     return true;
   }
 
@@ -1596,15 +1697,19 @@ private:
           if (sfEnemies[e].hp > 1) {
             sfEnemies[e].hp--;
             sfEnemies[e].hitFlash = 3;
+            queueRumble(20, 40, 6, 0, 0, 0, 0, 1); // Armor crack clang
           } else {
             spawnSfSpark((int8_t)(sfEnemies[e].x + 0.5f), ey);
-            uint16_t pts = (sfEnemies[e].type == 2) ? 25 : ((sfEnemies[e].type == 1) ? 15 : 10);
+            uint8_t etype = sfEnemies[e].type;
+            uint16_t pts = (etype == 2) ? 25 : ((etype == 1) ? 15 : 10);
             sfEnemies[e].active = false;
             sfScore += pts;
             sfKills++;
             if (sfKills % 15 == 0 && sfBombs < 3) sfBombs++;
             sfWave = (uint8_t)(1 + (sfKills / 10));
             updateHighScore(sfScore, sfHighScore);
+            if (etype == 2) queueRumble(60, 85, 14, 0, 0, 0, 0, 2); // Heavy Cruiser blast
+            else queueRumble(35, 65, 9, 0, 0, 0, 0, 2);             // Scout / Weaver pop
           }
           break;
         }
@@ -1640,10 +1745,12 @@ private:
           if (sfLives > 1) {
             sfLives--;
             sfInvulnUntilMs = now + 1400;
+            queueRumble(80, 50, 22, 40, 40, 0, 0, 3); // Shield hull impact
           } else {
             sfLives = 0;
             sfGameOver = true;
             gameOverAnimMs = now;
+            queueRumble(100, 60, 45, 0, 0, 0, 0, 3); // Ship destroyed Game Over
             return;
           }
         }
@@ -1886,7 +1993,11 @@ private:
       dashSolid[MATRIX_W - 1] = ns;
       dashSpike[MATRIX_W - 1] = nsp;
       dashScore++;
-      dashLevel = (uint8_t)(1 + (dashScore / 50));
+      uint8_t newLv = (uint8_t)(1 + (dashScore / 50));
+      if (newLv > dashLevel) {
+        dashLevel = newLv;
+        queueRumble(35, 65, 8, 25, 25, 5, 1, 2); // Level-up double-pulse
+      }
       updateHighScore(dashScore, dashHighScore);
     }
 
@@ -1933,8 +2044,9 @@ private:
             dashOnGround = true;
             dashCoyoteTicks = 2;
             if (!wasOnGround) {
-              // Propagate neon ripple wave across the landed platform/floor!
+              // Propagate neon ripple wave across the landed platform/floor + crisp landing thump!
               spawnDashRipple((float)DASH_PLAYER_X, r);
+              queueRumble(30, 45, 6, 0, 0, 0, 0, 1);
             }
             break;
           }
@@ -1950,6 +2062,7 @@ private:
     if (dashY > 6.55f) {
       dashGameOver = true;
       gameOverAnimMs = millis();
+      queueRumble(95, 60, 38, 0, 0, 0, 0, 3);
       return;
     }
 
@@ -1957,6 +2070,7 @@ private:
     if ((dashSolid[DASH_PLAYER_X] & (1u << py)) || (dashSpike[DASH_PLAYER_X] & (1u << py))) {
       dashGameOver = true;
       gameOverAnimMs = millis();
+      queueRumble(95, 60, 38, 0, 0, 0, 0, 3);
       return;
     }
   }
@@ -2137,7 +2251,15 @@ private:
         racerCars[i].scored = true;
         racerPassed++;
         racerScore += racerTurbo ? 20 : 10;
-        racerSpeedLevel = (uint8_t)min(10, 1 + (int)(racerPassed / 8));
+        uint8_t nextSpd = (uint8_t)min(10, 1 + (int)(racerPassed / 8));
+        if (nextSpd > racerSpeedLevel) {
+          racerSpeedLevel = nextSpd;
+          queueRumble(45, 70, 9, 0, 50, 5, 1, 2); // Speed level-up engine rev!
+        } else if (racerTurbo) {
+          queueRumble(25, 45, 6, 0, 45, 0, 0, 1); // Nitro overtake whoosh
+        } else {
+          queueRumble(0, 30, 5, 0, 20, 0, 0, 1);  // Standard overtake tap
+        }
         updateHighScore(racerScore, racerHighScore);
       }
       if (racerCars[i].x < -4) {
@@ -2150,6 +2272,7 @@ private:
     if (checkBrickRacerCollision()) {
       racerGameOver = true;
       gameOverAnimMs = millis();
+      queueRumble(100, 70, 42, 50, 50, 0, 0, 3); // Big car crash impact!
     }
   }
 
@@ -2287,6 +2410,8 @@ private:
 
   void onBleDisconnected() {
     connected = false;
+    pRumbleChar = nullptr;
+    hasPendingRumble = false;
     connectedName = "";
     connectedMac = "";
     hasNewReport = false;
@@ -2396,18 +2521,34 @@ private:
     }
 
     bool subscribed = false;
+    pRumbleChar = nullptr;
+    NimBLERemoteCharacteristic* fallbackRumbleChar = nullptr;
     const std::vector<NimBLERemoteCharacteristic*>* pChars = pHidSvc->getCharacteristics(true);
     if (pChars) {
       for (auto* pChar : *pChars) {
-        if (pChar->getUUID().equals(CHAR_REPORT_UUID) && pChar->canNotify()) {
+        if (!pChar->getUUID().equals(CHAR_REPORT_UUID)) continue;
+        if (pChar->canNotify()) {
           if (pChar->subscribe(true, notifyCallback, true)) {
             subscribed = true;
           }
         }
+        if (pChar->canWrite() || pChar->canWriteNoResponse()) {
+          // Prefer the exact HID Output Report ID 0x03 (Report Reference 0x2908 == {0x03, 0x02})
+          NimBLERemoteDescriptor* pRef = pChar->getDescriptor(DESC_REPORT_REF_UUID);
+          if (pRef) {
+            auto val = pRef->readValue();
+            if (val.size() >= 2 && (uint8_t)val[0] == 0x03 && (uint8_t)val[1] == 0x02) {
+              pRumbleChar = pChar;
+            }
+          }
+          if (!fallbackRumbleChar) fallbackRumbleChar = pChar;
+        }
       }
     }
+    if (!pRumbleChar) pRumbleChar = fallbackRumbleChar;
 
     if (!subscribed) {
+      pRumbleChar = nullptr;
       pClient->disconnect();
       NimBLEDevice::deleteClient(pClient);
       pClient = nullptr;
@@ -2429,6 +2570,7 @@ private:
       targetMac = connectedMac;
       configNeedsWrite = true;
     }
+    queueRumble(35, 60, 10, 0, 0, 6, 1, 2); // Tactile welcome double-pulse on connect!
     return true;
   }
 
@@ -2771,6 +2913,7 @@ private:
       if (racerLane != prevLane && checkBrickRacerCollision()) {
         racerGameOver = true;
         gameOverAnimMs = millis();
+        queueRumble(100, 70, 42, 50, 50, 0, 0, 3);
       }
     }
   }
@@ -2821,6 +2964,7 @@ private:
         activeMode = MODE_WLED;
       }
       prevReport = rep;
+      queueRumble(20, 40, 6, 0, 0, 0, 0, 1); // Subtle mode-switch confirmation tap
       colorUpdated(CALL_MODE_DIRECT_CHANGE);
       return;
     }
@@ -3002,6 +3146,8 @@ public:
 
     if (pendingDisconnect && !isConnecting) {
       pendingDisconnect = false;
+      pRumbleChar = nullptr;
+      hasPendingRumble = false;
       if (pClient) {
         if (pClient->isConnected()) pClient->disconnect();
         NimBLEDevice::deleteClient(pClient);
@@ -3015,6 +3161,8 @@ public:
     if (pendingClearBonds && !isConnecting) {
       pendingClearBonds = false;
       ensureBleInitialized();
+      pRumbleChar = nullptr;
+      hasPendingRumble = false;
       if (pClient) {
         if (pClient->isConnected()) pClient->disconnect();
         NimBLEDevice::deleteClient(pClient);
@@ -3031,6 +3179,8 @@ public:
     if (pendingConnectByMac && !isConnecting) {
       pendingConnectByMac = false;
       targetMac = pendingConnectMac;
+      pRumbleChar = nullptr;
+      hasPendingRumble = false;
       if (pClient) {
         if (pClient->isConnected()) pClient->disconnect();
         NimBLEDevice::deleteClient(pClient);
@@ -3136,6 +3286,9 @@ public:
       if (shouldFlush) flushHighScoresIfDirty();
     }
 
+    // Transmit any queued Xbox controller haptic rumble outside callbacks/HTTP handlers
+    flushPendingRumble();
+
     if (!connected && !isScanning && !isConnecting && ((autoConnectSaved && targetMac.length() > 0) || autoConnectAny)) {
       if (now - lastScanAttemptMs > scanIntervalMs) {
         startScan(false);
@@ -3224,6 +3377,7 @@ public:
     xbox["snakePal"] = snakePalette;
     xbox["tetrisVert"] = tetrisVerticalHold;
     xbox["pong2p"] = pongTwoPlayer;
+    xbox["rumble"] = rumbleEnabled;
 
     JsonArray pads = xbox.createNestedArray("pads");
     for (size_t i = 0; i < discoveredPads.size(); i++) {
@@ -3279,6 +3433,14 @@ public:
       pongTwoPlayer = xbox["pong2p"].as<bool>();
       configNeedsWrite = true;
     }
+    if (xbox.containsKey("rumble")) {
+      rumbleEnabled = xbox["rumble"].as<bool>();
+      if (!rumbleEnabled) hasPendingRumble = false;
+      configNeedsWrite = true;
+    }
+    if (xbox["testRumble"] | false) {
+      queueRumble(65, 85, 14, 40, 40, 8, 1, 3);
+    }
 
     if (xbox.containsKey("game")) {
       String g = xbox["game"].as<String>();
@@ -3333,6 +3495,7 @@ public:
     top["snakePalette"] = snakePalette;
     top["tetrisVerticalHold"] = tetrisVerticalHold;
     top["pongTwoPlayer"] = pongTwoPlayer;
+    top["rumbleEnabled"] = rumbleEnabled;
     top["serpentine8x32"] = customSerpentine;
     top["columnMajor8x32"] = customColumnMajor;
     top["hsSnake"] = snakeHighScore;
@@ -3361,6 +3524,7 @@ public:
     if (snakePalette >= SNAKE_PAL_COUNT) snakePalette = SNAKE_PAL_RAINBOW;
     getJsonValue(top["tetrisVerticalHold"], tetrisVerticalHold);
     getJsonValue(top["pongTwoPlayer"], pongTwoPlayer);
+    getJsonValue(top["rumbleEnabled"], rumbleEnabled);
     getJsonValue(top["serpentine8x32"], customSerpentine);
     getJsonValue(top["columnMajor8x32"], customColumnMajor);
     getJsonValue(top["hsSnake"], snakeHighScore);
