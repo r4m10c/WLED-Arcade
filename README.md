@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="WLED-Arcade — Xbox BLE 8-in-1 Matrix Arcade" width="100%">
+</p>
+
 # WLED-Arcade
 
 Direct **Xbox Wireless Controller (BLE HID)** + **8-in-1 8x32 Matrix Arcade** usermod running natively on **WLED v16** (ESP32 / ESP32-S3)—no PC, Raspberry Pi, or bridge script required.
